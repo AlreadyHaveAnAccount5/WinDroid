@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.system.OsConstants
+import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
 
@@ -17,9 +18,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
         data object Off : State
         /** Android would end Windows once it has many processes; the user is asked to change that first. */
         data object Limited : State
-        /** The app has no files of Windows in it, and the user is asked for a pack of them. [wrong]: what became of the last one. */
+        /** The app has no files of Windows in it, or a newer image is available. [wrong]: what became of the last try. */
         data class Choose(val ask: Windows.Ask, val wrong: String?) : State
-        data class Unpacking(val work: Windows.Work, val done: Float?) : State
+        data class Unpacking(val work: Windows.Work, val done: Float?, val detail: String? = null) : State
         data object Starting : State
         data object Running : State
         /** Windows ends its programs and services and saves; it has been asked to. */
@@ -88,12 +89,15 @@ class Session private constructor(private val context: Context) : Link.Listener 
     /** Until the app ends, or Android has ended Windows: the user wants it with few processes rather than change Android. */
     private var despite = false
 
+    /** Only trigger automatic first-boot GitHub Release download once per app process so failures do not loop. */
+    private var autoDownloadAttempted = false
+
     fun startDespite() {
         despite = true
         start()
     }
 
-    /** The user wants to choose a pack. */
+    /** The user wants to download or choose a pack. */
     fun choose() = choose(null)
 
     private fun choose(wrong: String?) {
@@ -102,11 +106,67 @@ class Session private constructor(private val context: Context) : Link.Listener 
         become(State.Choose(windows.ask(), wrong))
     }
 
-    /** The user has chosen this one. Windows starts with it as soon as it is copied. */
-    fun take(pack: Uri) {
-        // Off: Android had ended the app while the user was choosing.
-        if (state !is State.Choose && state != State.Off) return
+    /** Skip the pending GitHub Release image update for this APK's [Windows.imageTag] and boot immediately. */
+    fun skipImageUpdate() {
+        windows.skipImageUpdate()
+        start()
+    }
+
+    /** Download [Windows.imageAsset] from GitHub Release [Windows.imageTag], then unpack and start Windows. */
+    fun download() {
         val mine = ++round
+        windows.cancelDownload()
+        SessionService.start(context)
+        become(State.Unpacking(Windows.Work.DOWNLOAD, null, context.getString(R.string.downloading_probing, windows.imageTag)))
+        awake.acquire(60 * 60 * 1000L)
+        fun later(what: () -> Unit) = main.post { if (round == mine) what() }
+        Thread({
+            try {
+                windows.download({ round != mine }) { p ->
+                    val detail = if (p.host == null) {
+                        context.getString(R.string.downloading_probing, windows.imageTag)
+                    } else {
+                        buildString {
+                            append(Formatter.formatFileSize(context, p.doneBytes))
+                            if (p.totalBytes != null) {
+                                append(" / ")
+                                append(Formatter.formatFileSize(context, p.totalBytes))
+                            }
+                            if (p.bytesPerSec != null && p.bytesPerSec > 0L) {
+                                append(" · ")
+                                append(Formatter.formatFileSize(context, p.bytesPerSec))
+                                append("/s")
+                            }
+                            append(" · ")
+                            append(p.host)
+                            append(" · ")
+                            append(windows.imageTag)
+                        }
+                    }
+                    later { become(State.Unpacking(Windows.Work.DOWNLOAD, p.fraction, detail)) }
+                }
+                later {
+                    awake.release()
+                    start()
+                }
+            } catch (e: Exception) {
+                if (round != mine) return@Thread
+                Log.i(TAG, "download", e)
+                later {
+                    awake.release()
+                    choose(e.message ?: "$e")
+                }
+            }
+        }, "download").start()
+    }
+
+    /** The user has chosen a local pack file. Cancels any in-flight download, copies it, and starts Windows. */
+    fun take(pack: Uri) {
+        val downloading = state is State.Unpacking && (state as State.Unpacking).work == Windows.Work.DOWNLOAD
+        // Off: Android had ended the app while the user was choosing.
+        if (state !is State.Choose && state != State.Off && !downloading) return
+        val mine = ++round
+        windows.cancelDownload()
         SessionService.start(context)
         become(State.Unpacking(Windows.Work.COPY, null))
         awake.acquire(60 * 60 * 1000L)
@@ -120,7 +180,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
                 }
             } catch (e: Exception) { // that of another app, too, which has the file
                 Log.i(TAG, "copy", e)
-                later { choose(e.message ?: "$e") }
+                later {
+                    awake.release()
+                    choose(e.message ?: "$e")
+                }
             }
         }, "copy").start()
     }
@@ -130,7 +193,15 @@ class Session private constructor(private val context: Context) : Link.Listener 
         windows.unfit()?.let { return become(State.Failed(it)) }
         if (!windows.packed) {
             val cutOff = windows.copyCutOff()
-            if (cutOff || windows.lacksPack()) return choose(if (cutOff) context.getString(R.string.pack_cut_off) else null)
+            if (cutOff) return choose(context.getString(R.string.pack_cut_off))
+            if (windows.lacksPack()) {
+                if (!autoDownloadAttempted) {
+                    autoDownloadAttempted = true
+                    return download()
+                }
+                return choose(null)
+            }
+            if (windows.hasImageUpdate()) return choose(null)
         }
         if (!despite && !windows.limit.lifted()) {
             SessionService.stop(context)
@@ -181,6 +252,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
             camera.begin(l::tell)
             wifi.begin(l::tell)
         }
+        windows.checkRemoteImageUpdateInBackground()
         watchSetup(mine)
         Thread({
             val code = p.waitFor()
@@ -257,6 +329,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
     /** [byItself]: Windows is just ending, and only has to be waited for. */
     private fun end(byItself: Boolean = false) {
         round++
+        windows.cancelDownload()
         device?.stop()
         device = null
         camera.end()

@@ -1,17 +1,28 @@
 <resources>
     <string name="app_name" translatable="false">WinDroid</string>
     <string name="ask_install">Windows is not installed yet</string>
-    <string name="ask_install_text">This build of the app contains no files of Windows. Choose a Windows pack (windows.w10p) that was made on a computer.\n\nHow to make one is explained in docs/windows-image.md in the project.</string>
+    <string name="ask_install_text">Download the Windows image (%1$s) from GitHub Releases, or import a local windows.w10p file.</string>
     <string name="ask_repair">Windows has to be repaired</string>
-    <string name="ask_repair_text">It was cut off during its first start or an update and cannot go on from there. Choose the Windows pack (windows.w10p) again; Windows starts as soon as it is repaired.</string>
-    <string name="ask_update">Update Windows</string>
-    <string name="ask_update_text">Choose a newer Windows pack (windows.w10p). Your files and settings stay.</string>
-    <string name="pick">Choose a file</string>
-    <string name="other_pack">Choose another Windows pack</string>
+    <string name="ask_repair_text">It was cut off during its first start or an update and cannot go on from there. Download the Windows image (%1$s) again or import a local windows.w10p file; Windows starts as soon as it is repaired.</string>
+    <string name="ask_update">Windows image update available</string>
+    <string name="ask_update_text">Download the Windows image (%1$s) from GitHub Releases or import a local windows.w10p file. Your files and settings stay.</string>
+    <string name="download_image">Download from GitHub (%1$s)</string>
+    <string name="download_update">Download &amp; update (%1$s)</string>
+    <string name="skip_update">Start without updating</string>
+    <string name="pick">Import local image file</string>
+    <string name="other_pack">Update or import Windows image</string>
     <string name="pack_wrong">This file is not a Windows pack, or it is not complete.</string>
     <string name="pack_cut_off">The file was not copied to its end. Please choose it again.</string>
-    <string name="pack_damaged">The Windows pack is damaged. Copy it from the computer again and choose it anew.</string>
+    <string name="pack_damaged">The Windows pack is damaged. Download it again or import another local file.</string>
     <string name="pack_space">Not enough space: %1$s are free, %2$s are needed.</string>
+    <string name="downloading">Downloading Windows image</string>
+    <string name="downloading_hint">After this it is unpacked automatically. You can leave the app; it goes on.</string>
+    <string name="downloading_probing">Selecting fastest GitHub mirror (%1$s)…</string>
+    <string name="download_not_found">Image %1$s was not found in GitHub Release %2$s (HTTP 404). Wait for the release upload or import a local file.</string>
+    <string name="download_http">GitHub returned HTTP %1$d while downloading the image.</string>
+    <string name="download_checksum">Downloaded image checksum mismatch. Please try downloading again.</string>
+    <string name="download_too_slow">Every GitHub download mirror was too slow. Please try again or import a local file.</string>
+    <string name="download_no_mirror">Could not reach GitHub or any mirror. Check your network or import a local file.</string>
     <string name="copying">Copying the Windows pack</string>
     <string name="copying_hint">After this it is unpacked. You can leave the app; it goes on.</string>
     <string name="unpacking">Unpacking Windows</string>

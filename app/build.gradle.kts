@@ -8,6 +8,14 @@ plugins {
 val top: File = rootDir.parentFile
 providers.gradleProperty("w10m.build").orNull?.let { layout.buildDirectory = top.resolve(it) }
 
+val appVersion = "0.7.5"
+// GitHub Release hosting the matching windows.w10p image for this APK.
+// Bump w10m.imageTag (or the default below) when a release ships a new windows.w10p;
+// keep it pinned to the previous tag for APK/kernel-only hotfixes so users do not re-download unchanged images.
+val imageRepo = providers.gradleProperty("w10m.imageRepo").getOrElse("WindySha/WinDroid")
+val imageTag = providers.gradleProperty("w10m.imageTag").getOrElse("v$appVersion")
+val imageAsset = providers.gradleProperty("w10m.imageAsset").getOrElse("windows.w10p")
+
 android {
     namespace = "run.w10m.app"
     compileSdk = 36
@@ -19,12 +27,16 @@ android {
         minSdk = 31
         // Not 28, which would allow execve() and execmod for files of the app: see docs/research/05-app-packaging.md.
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.7.4"
+        versionCode = 13
+        versionName = appVersion
+        buildConfigField("String", "IMAGE_REPO", "\"$imageRepo\"")
+        buildConfigField("String", "IMAGE_TAG", "\"$imageTag\"")
+        buildConfigField("String", "IMAGE_ASSET", "\"$imageAsset\"")
         ndk { abiFilters += "arm64-v8a" }
         // Beside the installation that somebody else is testing.
         providers.gradleProperty("w10m.suffix").orNull?.let { applicationIdSuffix = it }
     }
+    buildFeatures { buildConfig = true }
     buildTypes {
         release {
             isMinifyEnabled = true

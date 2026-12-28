@@ -1,5 +1,6 @@
 # What is built, and everything of Microsoft's: packages, drives, packs, symbols, disassembly. None of it may be committed.
 /work/
+/WinDroid-image-sources/
 /ref_program/
 target/
 build/

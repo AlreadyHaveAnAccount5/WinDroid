@@ -29,7 +29,28 @@ env:
   NDK_VERSION: 28.2.13676358
 
 jobs:
+  detect-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needs_image: ${{ steps.detect.outputs.needs_image }}
+      image_tag: ${{ steps.detect.outputs.image_tag }}
+      prev_image_tag: ${{ steps.detect.outputs.prev_image_tag }}
+      reason: ${{ steps.detect.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Detect Windows image tag
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: scripts/detect_image_update.sh
+
   build:
+    needs: detect-image
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -58,9 +79,11 @@ jobs:
         run: JOBS=$(nproc) kernel/scripts/build.sh
 
       - name: App
+        env:
+          IMAGE_TAG: ${{ needs.detect-image.outputs.image_tag }}
         run: |
           cd app
-          ./gradlew --no-daemon assembleRelease -Pw10m.pack=
+          ./gradlew --no-daemon assembleRelease -Pw10m.pack= -Pw10m.imageRepo="${{ github.repository }}" -Pw10m.imageTag="$IMAGE_TAG"
           APK=$(ls build/outputs/apk/release/*-release.apk)
           # Nothing of Microsoft's, whatever the build did
           if unzip -l "$APK" | grep -iE '\.w10p|\.dll|\.exe|\.sys$'; then echo "::error::there are Windows files in the APK"; exit 1; fi
@@ -98,7 +121,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [detect-image, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -112,10 +135,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          NEEDS_IMAGE: ${{ needs.detect-image.outputs.needs_image }}
+          IMAGE_TAG: ${{ needs.detect-image.outputs.image_tag }}
         run: |
           TAG=$GITHUB_REF_NAME
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber
           else
             gh release create "$TAG" out/* --title "WinDroid ${TAG#v}" --generate-notes --verify-tag
+          fi
+          if [[ "$NEEDS_IMAGE" == "true" ]]; then
+            {
+              echo "### Manual Windows Image Upload Required"
+              echo ""
+              echo "This release (\`${TAG}\`) expects \`windows.w10p\` on GitHub Release \`${IMAGE_TAG}\`."
+              echo "Build and upload it locally with:"
+              echo ""
+              echo "\`\`\`bash"
+              echo "scripts/publish_image.sh --build full ${IMAGE_TAG}"
+              echo "\`\`\`"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi

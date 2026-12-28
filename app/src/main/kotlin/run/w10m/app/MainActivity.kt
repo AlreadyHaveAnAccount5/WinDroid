@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var hint: TextView
     private lateinit var bar: ProgressBar
+    private lateinit var download: Button
     private lateinit var pick: Button
     private lateinit var retry: Button
     private lateinit var other: Button
@@ -65,13 +66,19 @@ class MainActivity : Activity() {
         }
         bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
         hint = TextView(this).apply { setTextColor(Color.LTGRAY) }
+        download = Button(this).apply {
+            setOnClickListener { session.download() }
+        }
         pick = Button(this).apply {
             setText(R.string.pick)
             setOnClickListener { pick() }
         }
         retry = Button(this).apply {
             setText(R.string.retry)
-            setOnClickListener { session.start() }
+            setOnClickListener {
+                if (session.state is Session.State.Choose && !session.windows.lacksPack()) session.skipImageUpdate()
+                else session.start()
+            }
         }
         other = Button(this).apply {
             setText(R.string.other_pack)
@@ -86,7 +93,7 @@ class MainActivity : Activity() {
             addView(title)
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
             addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-            for (b in listOf(pick, retry, other)) addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+            for (b in listOf(download, pick, retry, other)) addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16) })
         }
         logText = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -285,16 +292,29 @@ class MainActivity : Activity() {
         bar.visibility = if (s is Session.State.Unpacking || s == Session.State.Starting || s == Session.State.Closing) View.VISIBLE else View.GONE
         bar.isIndeterminate = (s as? Session.State.Unpacking)?.done == null
         val stopped = s is Session.State.Failed || s == Session.State.Off
-        pick.visibility = if (s is Session.State.Choose) View.VISIBLE else View.GONE
+        val downloading = s is Session.State.Unpacking && s.work == Windows.Work.DOWNLOAD
+        download.visibility = if (s is Session.State.Choose) View.VISIBLE else View.GONE
+        if (s is Session.State.Choose) {
+            val label = if (s.ask == Windows.Ask.UPDATE) R.string.download_update else R.string.download_image
+            download.text = getString(label, session.windows.imageTag)
+        }
+        // Always keep the local import entry available on Choose AND while downloading from GitHub.
+        pick.visibility = if (s is Session.State.Choose || downloading) View.VISIBLE else View.GONE
         retry.visibility = if (stopped || s is Session.State.Choose && !session.windows.lacksPack()) View.VISIBLE else View.GONE
-        retry.setText(if (s is Session.State.Failed) R.string.retry else R.string.turn_on)
+        retry.setText(
+            when {
+                s is Session.State.Choose -> R.string.skip_update
+                s is Session.State.Failed -> R.string.retry
+                else -> R.string.turn_on
+            },
+        )
         // A newer one, or one in place of a damaged one. With the files in the app a newer app brings them.
         other.visibility = if (stopped && !session.windows.packed && session.windows.unfit() == null) View.VISIBLE else View.GONE
         if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         when (s) {
             is Session.State.Unpacking -> {
                 title.text = getString(s.work.title) + (s.done?.let { String.format(Locale.ROOT, "  %.1f%%", it * 100) } ?: "")
-                hint.setText(s.work.hint)
+                hint.text = listOfNotNull(s.detail, getString(s.work.hint)).joinToString("\n\n")
                 bar.progress = ((s.done ?: 0f) * 1000).toInt()
             }
             Session.State.Starting -> {
@@ -307,7 +327,7 @@ class MainActivity : Activity() {
             }
             is Session.State.Choose -> {
                 title.setText(s.ask.title)
-                hint.text = listOfNotNull(s.wrong, getString(s.ask.text)).joinToString("\n\n")
+                hint.text = listOfNotNull(s.wrong, getString(s.ask.text, session.windows.imageTag)).joinToString("\n\n")
             }
             is Session.State.Failed -> {
                 title.setText(R.string.failed)
