@@ -1,404 +1,511 @@
-# 03 启动链、Start 与图形合成
+# 03 Boot chain, Start and graphics composition
 
-范围：15254 ARM64 上，从 smss 到 Start 出现并能启动 SystemSettings，需要运行什么、按什么顺序，以及合成怎么做。
-方法：第 1–10 节是静态分析（导入表、字符串、公开 PDB、反汇编、已解码的 875 份 manifest）；**第 11 节是 M0 实验，在测试 VM 上实际运行过**，
-前面被实验改正的地方已直接改掉并注明“M0”。
+**English** · [简体中文](03-shell.zh-CN.md)
 
-标记：**【证】** 在二进制或注册表里直接看到；**【测】** M0 运行时观察到；**【推】** 由证据推断，还没验证。
-路径简写：`MC` = `microsoft.mobilecore.prod.mainos`，`MO` = `Microsoft.MainOS.Production`，`PP` = `Microsoft.PRERELEASE_PROTECTED.MainOS`。
-十六进制数是 RVA。有公开 PDB 的模块用函数名，没有的（win32kbase、dwmcore、usermgr、ShellChrome 等）只写 RVA。
+Scope: what has to run on 15254 ARM64, and in which order, from smss until Start appears and can launch SystemSettings; and how
+composition is done. Method: sections 1-10 are static analysis (import tables, strings, public PDBs, disassembly, the 875 decoded
+manifests); **section 11 is the M0 experiment, which really ran on the test virtual machine**. Where the experiment corrected
+something in the earlier sections, the text has been changed there and marked "M0".
 
-## 1. 结论
+Marks: **[proven]** seen directly in the binaries or the registry; **[measured]** observed while M0 ran; **[inferred]** inferred
+from evidence, not verified yet. Short forms of paths: `MC` = `microsoft.mobilecore.prod.mainos`, `MO` =
+`Microsoft.MainOS.Production`, `PP` = `Microsoft.PRERELEASE_PROTECTED.MainOS`. Hexadecimal numbers are RVAs. Modules with a public
+PDB are described by function name; for those without one (win32kbase, dwmcore, usermgr, ShellChrome and others) only the RVA is
+given.
 
-1. **外壳在 dwm.exe 里面。** 状态栏、导航栏、任务切换、启动 Start 的代码都在 dwm.exe 加载的 MobileUI.dll、ShellChrome.dll、
-   mobileshellcomponents.dll 中。没有 dwm.exe 就没有外壳，所以“不要 dwm、自己写合成器”不能作为主路径。
-2. **Start 不是 XAML 应用。** starthost.exe 用的是 Splash/UIX 框架（UIXMobile、UIXRender），由旧的 Execution Manager 用
-   `app://{ProductID}/Start` 启动，不是 AppX。XAML 和 AppX 到启动 SystemSettings 时才需要。
-3. **推荐的图形方案**：原样运行 dwm.exe、dwmcore、MobileUI；DirectComposition 的内核半边**不重写**，
-   把 win32kbase.sys 作为代码映射到用户态，**只调用其中的 DComp 部分**。静态闭包有 117 个 ntoskrnl/HAL 导入（要新写 74 个）；M0 实际用到 60 个（其中 37 个属于那 74 个）。
-   窗口、消息、输入、D3DKMT 仍由 PocketNT 派生的内核实现。
-4. **M0 已通过**：在普通 arm64 Linux 进程里映射未修改的 win32kbase.sys，手工提交的 DComp 命令能变成给 DWM 的批次；
-   两个以上进程共享会话内存时也成立。没有给驱动打任何补丁。**新发现的限制**：应用进程在驱动调用中途被 SIGKILL，
-   会损坏共享状态，只恢复锁不够（11.4）。详见第 11 节。后备方案（自己实现 84 种资源的编组）目前不需要。
+## 1. Conclusions
 
-## 2. 启动链
+1. **The shell is inside dwm.exe.** The code of the status bar, the navigation bar, the task switcher and the launch of Start is
+   all in MobileUI.dll, ShellChrome.dll and mobileshellcomponents.dll, which dwm.exe loads. Without dwm.exe there is no shell, so
+   "no dwm, write our own compositor" cannot be the main path.
+2. **Start is not a XAML application.** starthost.exe uses the Splash/UIX framework (UIXMobile, UIXRender) and is launched by the
+   old Execution Manager with `app://{ProductID}/Start`; it is not an AppX. XAML and AppX are needed only when SystemSettings is
+   launched.
+3. **Recommended graphics design**: run dwm.exe, dwmcore and MobileUI as they are; do **not rewrite** the kernel half of
+   DirectComposition, but map win32kbase.sys as code into user mode and **call only the DComp part of it**. The static closure has
+   117 ntoskrnl/HAL imports (74 of them to be newly written); M0 really used 60 (37 of them among those 74). Windows, messages,
+   input and D3DKMT are still implemented by the kernel derived from PocketNT.
+4. **M0 has passed**: with an unmodified win32kbase.sys mapped in an ordinary arm64 Linux process, DComp commands submitted by
+   hand become batches for DWM; this also holds when two or more processes share the session memory. The driver was not patched in
+   any way. **A newly found limit**: when an application process gets SIGKILL in the middle of a driver call, the shared state is
+   damaged, and recovering the locks alone is not enough (11.4). Details in section 11. The fallback (writing the marshalling of
+   the 84 resource types ourselves) is not needed at present.
+
+## 2. Boot chain
 
 ```
-smss ─ csrss（会话 0）─ wininit ┬─ dwminit 工作线程（等 LSA，再等 SCM 第一阶段，再等 LaunchAppSvc）
-                                ├─ services.exe ─ svchost…（约 53 个自动启动服务）
-                                └─ lsass.exe
-LaunchAppSvc ── CreateProcessInChamber ──> dwm.exe（DefApps 账户）= 合成器 + 外壳
-UserManager  ──> sihost.exe（CoreUI NavigationServer）
-dwm.exe 内 MobileUI ── app://…5602/Start ──> ExecManServer ──> StartHost.exe
+smss ─ csrss (session 0) ─ wininit ┬─ dwminit worker thread (waits for LSA, then for SCM phase 1, then for LaunchAppSvc)
+                                   ├─ services.exe ─ svchost… (about 53 auto-start services)
+                                   └─ lsass.exe
+LaunchAppSvc ── CreateProcessInChamber ──> dwm.exe (DefApps account) = compositor + shell
+UserManager  ──> sihost.exe (CoreUI NavigationServer)
+MobileUI in dwm.exe ── app://…5602/Start ──> ExecManServer ──> StartHost.exe
 ```
 
-| 步骤 | 事实 | 证据 |
+| Step | Fact | Evidence |
 |---|---|---|
-| 会话数 | 手机只有**会话 0**，不启动 winlogon | 【证】`Session Manager\NumberOfInitialSessions=1`（MO，覆盖 MC 的 2）；smss `SmpConfigureNumberInitialSessions` 0x13590 把值限制在 1..2；`wininit.exe` 是会话 0 的命令，`winlogon.exe` 是 `SmscpDefaultCmd`。【推】因此 winlogon、userinit 都不会运行 |
-| csrss | `ServerDll=basesrv,1 winsrv:UserServerDllInitialization,3 conkbd:ConServerDllInitialization,2` | 【证】`SubSystems\Windows`。最后一个是 conkbd，不是桌面版的 consrv/sxssrv |
-| wininit | 先调用 `DwmpCreateSessionProcess`，再由 `ExecSystemProcesses` 0xe688 启动 services.exe 和 lsass.exe | 【证】反汇编 |
-| dwm 的启动条件 | `DwmpCreateSessionProcessWorker` 0x46b0：`WaitForLsa`（`Global\LSA_SUBSYSTEM_INITIALIZED`）→ `IsMobileCore` → `StartLaunchAppService` 0x5760（等 `Global\SC_AutoStartPhase1Done`，启动 `LaunchAppSvc`）→ `CreateProcessInChamber("%SystemRoot%\system32\dwm.exe")` | 【证】dwminit.dll |
-| 可用的开关 | `IsMobileCore` 只检查 API set 扩展 `ext-ms-onecore-appchromeapi` 是否存在。不存在时改走 `CreateProcessAsUserW`，不需要 chamber | 【证】dwminit 0x3138。【推】改 API set 就能在早期绕开整套账户和 chamber |
-| sihost | 由 UserManager 服务启动，不由 winlogon 启动 | 【证】`Winlogon\ShellInfrastructure=sihost.exe`、`UserMgrLaunchShell=0`；usermgr 有 `LaunchShellInfrastructureHost`。`Shell=coreshellhost.exe` 指向的文件在包里**不存在**，且不会被启动 |
+| Number of sessions | The phone has only **session 0** and does not start winlogon | [proven] `Session Manager\NumberOfInitialSessions=1` (MO, overriding the 2 of MC); smss `SmpConfigureNumberInitialSessions` 0x13590 limits the value to 1..2; `wininit.exe` is the command of session 0, `winlogon.exe` is `SmscpDefaultCmd`. [inferred] So neither winlogon nor userinit will run |
+| csrss | `ServerDll=basesrv,1 winsrv:UserServerDllInitialization,3 conkbd:ConServerDllInitialization,2` | [proven] `SubSystems\Windows`. The last one is conkbd, not the consrv/sxssrv of the desktop edition |
+| wininit | First calls `DwmpCreateSessionProcess`, then `ExecSystemProcesses` 0xe688 starts services.exe and lsass.exe | [proven] disassembly |
+| Conditions for starting dwm | `DwmpCreateSessionProcessWorker` 0x46b0: `WaitForLsa` (`Global\LSA_SUBSYSTEM_INITIALIZED`) → `IsMobileCore` → `StartLaunchAppService` 0x5760 (waits for `Global\SC_AutoStartPhase1Done`, starts `LaunchAppSvc`) → `CreateProcessInChamber("%SystemRoot%\system32\dwm.exe")` | [proven] dwminit.dll |
+| A usable switch | `IsMobileCore` only checks whether the API set extension `ext-ms-onecore-appchromeapi` exists. If it does not, `CreateProcessAsUserW` is used instead and no chamber is needed | [proven] dwminit 0x3138. [inferred] Changing the API set is enough to go around all of the account and chamber machinery in the early stages |
+| sihost | Started by the UserManager service, not by winlogon | [proven] `Winlogon\ShellInfrastructure=sihost.exe`, `UserMgrLaunchShell=0`; usermgr has `LaunchShellInfrastructureHost`. The file that `Shell=coreshellhost.exe` points to is **not** in the packages, and it is not started |
 
-### 2.1 外壳启动的四道闸门
+### 2.1 The four gates of the shell's start
 
-MobileUI `DwmInitializeEngine` 0x6ae40 新建线程，进入 `wWinMain` 0x31590：
+MobileUI `DwmInitializeEngine` 0x6ae40 creates a thread, which enters `wWinMain` 0x31590:
 
-| 顺序 | 等待 | 谁发布 | 证据 |
+| Order | Waits for | Published by | Evidence |
 |---|---|---|---|
-| 1 | `WNF_OS_CRITICAL_BOOT_SERVICES_READY` `41c61d22a3bc5075`，无限等待 | StorSvc，在 `Global\SC_AutoStartComplete` 触发后发布 1 | 【证】storsvc 0x4b370 → 0x4b288。**所有自动启动服务都要启动完或被禁用** |
-| 2 | `WNF_UMGR_SIHOST_READY` `13810338a3bc0835`，无限等待；随后 `UMgrSetShellInformation` 失败会 FailFast | usermgr 0x953c0 | 【证】 |
-| 3 | `WNF_DEVM_PROVISIONING_COMPLETE` `0c900b29a3bc0875` | PhoneProvisioner.exe 0xb670、provengine | 【证】 |
-| 4 | OOBE 状态，`WNF_SHL_OOBE_PROCESS_COMPLETE` `418a063ea3bd4875`，`Software\Microsoft\Shell\Oobe` | oobeeng | 【证】读取的键；【推】预置“已完成”即可跳过 |
+| 1 | `WNF_OS_CRITICAL_BOOT_SERVICES_READY` `41c61d22a3bc5075`, an infinite wait | StorSvc, which publishes 1 after `Global\SC_AutoStartComplete` is signalled | [proven] storsvc 0x4b370 → 0x4b288. **All auto-start services have to have finished starting or be disabled** |
+| 2 | `WNF_UMGR_SIHOST_READY` `13810338a3bc0835`, an infinite wait; if `UMgrSetShellInformation` then fails, it calls FailFast | usermgr 0x953c0 | [proven] |
+| 3 | `WNF_DEVM_PROVISIONING_COMPLETE` `0c900b29a3bc0875` | PhoneProvisioner.exe 0xb670, provengine | [proven] |
+| 4 | OOBE state, `WNF_SHL_OOBE_PROCESS_COMPLETE` `418a063ea3bd4875`, `Software\Microsoft\Shell\Oobe` | oobeeng | [proven] the keys it reads; [inferred] presetting "completed" is enough to skip it |
 
-内核自己能发布 WNF，所以每一道都可以先人为放行，单独调试后面的部分。
+The kernel itself can publish WNF, so each gate can first be opened artificially and the parts behind it debugged on their own.
 
-之后：`SpSetCompositorMode` → `UIXMobile!RunApplication("res://MobileUIRes!Main.uix")` → `OnSystemUiLoaded` 0x31b40（COM/WinRT 激活、
-CoreUI 会话、NavigationServer）→ `OnShellLoaded` 0x33970（AppChrome、ShellChrome 服务）→ `Mediator::LaunchStart` 0x3afb0。
-`WNF_SHL_START_READY` `418a063ea3bc3875` 表示 Start 就绪，二十多个模块引用它。【证】
+After that: `SpSetCompositorMode` → `UIXMobile!RunApplication("res://MobileUIRes!Main.uix")` → `OnSystemUiLoaded` 0x31b40
+(COM/WinRT activation, CoreUI session, NavigationServer) → `OnShellLoaded` 0x33970 (AppChrome, ShellChrome services) →
+`Mediator::LaunchStart` 0x3afb0. `WNF_SHL_START_READY` `418a063ea3bc3875` means that Start is ready; more than twenty modules
+refer to it. [proven]
 
-### 2.2 账户与令牌
+### 2.2 Accounts and tokens
 
-- 应用和外壳都用账户 **DefApps**。【证】pacmanserver 中写死了它的 SID `S-1-5-21-2702878673-795188819-444038987-2781`，注册表的
-  `SecurityManager\Capabilities` 等处也用这个域 SID。组装镜像时 SAM 的机器 SID 和 RID 必须与它一致。【推】
-- 账户由 AccountProvSvc 在首次启动时创建（`CreateUserAccounts->NetUserAdd`、`CreateBuiltInChamberProfiles`），需要 SAM 和 LSA。【证】
-- 每个原生程序对应一个 chamber（`SecurityManager\Applications\<名字>`）：DWM、START 的 `ApplicationAccount` 都是 DefApps。
-  进程由 LaunchAppSvc 用 `NtCreateLowBoxToken` + `CreateProcessAsUserW` 创建。【证】
-- PocketNT 保存但不检查受限令牌和安全描述符，AppContainer 尚不可用（其 roadmap）。【推】第一阶段令牌内容要正确，检查可以全部放行。
+- Applications and the shell both use the account **DefApps**. [proven] Its SID `S-1-5-21-2702878673-795188819-444038987-2781` is
+  hard-coded in pacmanserver, and this domain SID is also used in the registry, in `SecurityManager\Capabilities` and other
+  places. When the image is assembled, the machine SID and the RID in the SAM must agree with it. [inferred]
+- The account is created by AccountProvSvc on the first boot (`CreateUserAccounts->NetUserAdd`, `CreateBuiltInChamberProfiles`),
+  which needs the SAM and LSA. [proven]
+- Every native program has its own chamber (`SecurityManager\Applications\<name>`): the `ApplicationAccount` of both DWM and START
+  is DefApps. The process is created by LaunchAppSvc with `NtCreateLowBoxToken` + `CreateProcessAsUserW`. [proven]
+- PocketNT stores restricted tokens and security descriptors but does not check them, and AppContainer is not usable yet (its
+  roadmap). [inferred] In the first stage the contents of the tokens have to be right, while the checks can all let everything
+  through.
 
-## 3. 服务
+## 3. Services
 
-数据来自解码后的 manifest：175 个 Win32 服务，53 个自动启动。`LSM`、`EventLog`、`PlugPlay`、`Themes` 在 manifest 中没有服务定义。【证】
-第三列是建议，属于【推】。
+The data comes from the decoded manifests: 175 Win32 services, 53 of them auto-start. `LSM`, `EventLog`, `PlugPlay` and `Themes`
+have no service definition in the manifests. [proven] The third column is a recommendation and counts as [inferred].
 
-| 服务 | 作用 | 建议 |
+| Service | Purpose | Recommendation |
 |---|---|---|
-| RpcEptMapper、RpcSs、DcomLaunch | COM/WinRT 激活；外壳 `OnSystemUiLoaded` 就要用 | 必须，原样运行 |
-| SamSs（lsass）、ProfSvc、AccountProvSvc | 账户、登录、配置文件；AccountProvSvc 是十几个服务的依赖 | 必须 |
-| UserManager | 会话用户，启动 sihost，闸门 2 | 必须 |
-| StorageSvc | LaunchAppSvc 的依赖，闸门 1 | 必须；磁盘操作要能容忍失败 |
-| LaunchAppSvc | 创建 chamber 进程，包括 dwm.exe | 必须 |
-| CoreMessagingRegistrar | 每个 CoreMessaging 端点都要注册 | 必须 |
-| TaskSchedulerSvc、pacmanservice、execmanservice | 应用数据库和启动器；execmanservice 依赖 pacmanservice、LaunchAppSvc、CoreMessagingRegistrar | 必须（启动 Start） |
-| BrokerInfrastructure、SystemEventsBroker、TimeBrokerSvc | 后台任务、PLM | 启动 AppX 时需要 |
-| StateRepository、AppXSvc、tiledatamodelsvc | 包数据库、部署、磁贴；按需启动 | 磁贴和 AppX 需要 |
-| InputService、FontCache | 键盘与文字输入；字体缓存 | 可推迟 |
-| LicenseManager、TokenBroker | 许可证、账号 | 到 Start 不需要；不改动，不替它们作答 |
-| 电话、无线、蓝牙、音频、地图、推送、诊断、更新、测试类（PhoneSvc、RILAdaptation、WlanSvc、WwanSvc、bthserv、DiagTrack、WSearch、TrustedInstaller、Sysmain、TestSirepSvc、debugregsvc 等） | 与 Start 无直接关系 | 设 `Start=4`；ShellChrome 导入 PhoneOm、PhoneAudio，要确认它们缺席时不会 FailFast |
+| RpcEptMapper, RpcSs, DcomLaunch | COM/WinRT activation; needed as early as the shell's `OnSystemUiLoaded` | Required, run as they are |
+| SamSs (lsass), ProfSvc, AccountProvSvc | Accounts, logon, profiles; more than ten services depend on AccountProvSvc | Required |
+| UserManager | The session's user, starts sihost, gate 2 | Required |
+| StorageSvc | LaunchAppSvc depends on it, gate 1 | Required; disk operations must be able to tolerate failure |
+| LaunchAppSvc | Creates chamber processes, including dwm.exe | Required |
+| CoreMessagingRegistrar | Every CoreMessaging endpoint has to register | Required |
+| TaskSchedulerSvc, pacmanservice, execmanservice | Application database and launcher; execmanservice depends on pacmanservice, LaunchAppSvc and CoreMessagingRegistrar | Required (to launch Start) |
+| BrokerInfrastructure, SystemEventsBroker, TimeBrokerSvc | Background tasks, PLM | Needed when AppX applications are launched |
+| StateRepository, AppXSvc, tiledatamodelsvc | Package database, deployment, tiles; started on demand | Needed for tiles and AppX |
+| InputService, FontCache | Keyboard and text input; font cache | Can be postponed |
+| LicenseManager, TokenBroker | Licences, accounts | Not needed to get to Start; not changed, and nothing is answered in their place |
+| Telephony, wireless, Bluetooth, audio, maps, push, diagnostics, update, test services (PhoneSvc, RILAdaptation, WlanSvc, WwanSvc, bthserv, DiagTrack, WSearch, TrustedInstaller, Sysmain, TestSirepSvc, debugregsvc and others) | No direct relation to Start | Set `Start=4`; ShellChrome imports PhoneOm and PhoneAudio, so it has to be confirmed that it does not FailFast when they are absent |
 
-注意：Android 12 起，系统会清理子进程过多的应用（默认上限 32）。【推】应保持 svchost 按组合并
-（把 `SvcHostSplitThresholdInKB` 设大），并在真机上尽早检查进程数。
+Note: since Android 12 the system kills applications with too many child processes (the default limit is 32). [inferred] The
+svchost groups should stay merged (set `SvcHostSplitThresholdInKB` to a large value), and the number of processes should be
+checked on a real phone as early as possible.
 
-manifest 的取值规则【证】：同名值有多个来源时看 `priority`，缺省为 0，MC 的默认值多为 `priority="-1"`，MO 用缺省值覆盖。
-不按它处理就会得到错误的会话数、Shell 和服务组。`REG_MULTI_SZ` 另有 `operationHint="replace"`，没有这个标记时【推】是追加合并。
+Rules for the values in manifests [proven]: when a value of the same name has several sources, `priority` decides; the default is
+0, the defaults of MC mostly have `priority="-1"`, and MO overrides them with values that leave it out. Without this rule one gets
+the wrong number of sessions, the wrong Shell and the wrong service groups. `REG_MULTI_SZ` also has `operationHint="replace"`;
+without this mark the values are [inferred] merged by appending.
 
-## 4. Start 如何画出来
+## 4. How Start is drawn
 
-- `Programs/Start/starthost.exe`（32 KB）只导入 `UIXMobile!RunApplication`，再动态加载 StartMenu.dll 的 `StartMenuInitialize`。【证】
-- UIXRender.dll 分两种角色。【证】有 `SpSetCompositorMode`/`SpInCompositorMode`，ETW 名称同时有 `Splash_*` 和 `SplashCompositor_*`，
-  导入 ALPC，动态加载 d3d11、dxgi、dwrite。【推】客户端（starthost）经 ALPC 把视觉树交给 dwm.exe 里的 Splash 合成器绘制，自己不碰 GPU。
-- Splash 合成器接在 dwmcore 上。【证】dwmmobile `InitializeDesktopCompositor(int, IDWMCoRenderEngine*)` 0x1bb0 依次调用：
-  `DCompositionCreateDevice2` → `MilCompositionEngine_Initialize` → `MilConnection_CreateChannel` → `InitializeDesktopRenderTarget`
-  （含 `GenerateDesktopBackground`、按显示器建目标的 `CDisjointTopology`）→ `DwmKernelStartup`。
-  所以**第一个外壳像素就已经要用 DComp 通道**。
-- XAML 应用。【证】Windows.UI.Xaml 动态加载 dcomp.dll 的 `DCompositionCreateDevice3`，并使用 `Windows.UI.Composition.Compositor`。
-  与外壳走同一套 DComp 协议，不需要第二条路。
-- 最终输出由 dwmcore 用 D3D11/DXGI/D2D 完成，WARP 分支存在（字符串 `UseHWDrawListEntriesOnWARP`）。【证】
-- `mDWM.dll`（13 KB）导出与 MobileUI 相同的 DWM 接口，只调用 `MilCompositionEngine_Initialize`。【证】
-  【推】把 API set `api-ms-win-composition-redirection-l1-1-0` 从 mobileui.dll 改到 mdwm.dll，就得到不带外壳的 dwm。
+- `Programs/Start/starthost.exe` (32 KB) imports only `UIXMobile!RunApplication`, then dynamically loads `StartMenuInitialize` of
+  StartMenu.dll. [proven]
+- UIXRender.dll has two roles. [proven] It has `SpSetCompositorMode`/`SpInCompositorMode`, its ETW names include both `Splash_*`
+  and `SplashCompositor_*`, it imports ALPC, and it dynamically loads d3d11, dxgi and dwrite. [inferred] The client (starthost)
+  hands its visual tree over ALPC to the Splash compositor in dwm.exe, which draws it; the client itself does not touch the GPU.
+- The Splash compositor sits on top of dwmcore. [proven] dwmmobile `InitializeDesktopCompositor(int, IDWMCoRenderEngine*)` 0x1bb0
+  calls in turn: `DCompositionCreateDevice2` → `MilCompositionEngine_Initialize` → `MilConnection_CreateChannel` →
+  `InitializeDesktopRenderTarget` (which includes `GenerateDesktopBackground` and `CDisjointTopology`, which creates a target per
+  display) → `DwmKernelStartup`. So **the very first pixel of the shell already needs the DComp channel**.
+- XAML applications. [proven] Windows.UI.Xaml dynamically loads `DCompositionCreateDevice3` of dcomp.dll and uses
+  `Windows.UI.Composition.Compositor`. This is the same DComp protocol as the shell's, so no second path is needed.
+- The final output is done by dwmcore with D3D11/DXGI/D2D, and a WARP branch exists (the string `UseHWDrawListEntriesOnWARP`).
+  [proven]
+- `mDWM.dll` (13 KB) exports the same DWM interface as MobileUI and calls only `MilCompositionEngine_Initialize`. [proven]
+  [inferred] Pointing the API set `api-ms-win-composition-redirection-l1-1-0` at mdwm.dll instead of mobileui.dll gives a dwm
+  without the shell.
 
-### 4.1 系统调用覆盖
+### 4.1 System call coverage
 
-win32u.dll 共 411 个调用。“已有”= PocketNT 中存在同名处理函数，**不代表语义或结构体适合 15254**。【证】
+win32u.dll has 411 calls in total. "Present" = PocketNT has a handler function of the same name; this **does not mean that its
+semantics or structures fit 15254**. [proven]
 
-| 类别 | 总数 | 已有 | | 模块 | 用到 | 已有 |
+| Class | Total | Present | | Module | Used | Present |
 |---|---|---|---|---|---|---|
 | NtDComposition* | 44 | 8 | | minuser | 115 | 14 |
 | NtGdiDdDDI* | 174 | 43 | | dcomp | 28 | 10 |
 | NtGdi* | 34 | 15 | | dwmcore | 39 | 2 |
 | NtUser* | 66 | 16 | | ism | 8 | 0 |
 | NtMIT* | 27 | 0 | | dwmmobile / Windows.UI / ShellChrome | 2 / 2 / 2 | 0 |
-| NtRIM* | 19 | 0 | | d3d11 / dxgi（不含 D3DKMT） | 2 / 4 | 2 / 2 |
-| 其他（合成表面、输入 sink、Token、Moderncore） | 47 | 4 | | **上述模块合计** | **190** | **26** |
+| NtRIM* | 19 | 0 | | d3d11 / dxgi (without D3DKMT) | 2 / 4 | 2 / 2 |
+| Others (composition surfaces, input sinks, Token, Moderncore) | 47 | 4 | | **All the modules above** | **190** | **26** |
 
-- **D3DKMT**：WARP 用到的 2 个和 dwmcore 用到的 1 个都已有。d3d11 缺 6 个（`CheckMultiPlaneOverlaySupport3`、`PresentMultiPlaneOverlay3`、
-  `GetMultiPlaneOverlayCaps`、`GetPostCompositionCaps`、`CheckSharedResourceAccess`、`SetHwProtectionTeardownRecovery`），dxgi 缺 5 个，
-  dwm.exe 缺 `SetProcessSchedulingPriorityClass`。大多可以回答“不支持”。【证】清单；【推】处理方式
-- 窗口和消息在用户态的 MinUser.dll 中，没有 `NtUserCreateWindowEx`、`NtUserGetMessage`。跨线程消息走内核里的 CoreMessaging
-  （`NtMITCoreMsgK*`）。PocketNT 现有的窗口代码大多用不上。【证】导入表；【推】后一句
-- 没有 win32kfull、uDWM、dwmapi、ApplicationFrameHost。【证】
+- **D3DKMT**: the 2 that WARP uses and the 1 that dwmcore uses are all present. d3d11 lacks 6 (`CheckMultiPlaneOverlaySupport3`,
+  `PresentMultiPlaneOverlay3`, `GetMultiPlaneOverlayCaps`, `GetPostCompositionCaps`, `CheckSharedResourceAccess`,
+  `SetHwProtectionTeardownRecovery`), dxgi lacks 5, and dwm.exe lacks `SetProcessSchedulingPriorityClass`. Most of them can be
+  answered with "not supported". [proven] the list; [inferred] how to handle them
+- Windows and messages are in MinUser.dll in user mode; there is no `NtUserCreateWindowEx` or `NtUserGetMessage`. Messages between
+  threads go through CoreMessaging in the kernel (`NtMITCoreMsgK*`). Most of PocketNT's existing window code is of no use here.
+  [proven] import tables; [inferred] the last sentence
+- There is no win32kfull, uDWM, dwmapi or ApplicationFrameHost. [proven]
 
-### 4.2 15254 的 DComp 协议（win32kbase.sys，无 PDB）
+### 4.2 The DComp protocol of 15254 (win32kbase.sys, no PDB)
 
-- `NtDCompositionProcessChannelBatchBuffer` 0x2f970 → 命令循环 0x31750，**20 个操作码**（跳转表 0x31e6c）。
-  PocketNT 面向的 26100 有 24 个且**编号不同**，`dcomp.cpp` 不能直接用。【证】
-- 操作码（M0 改正：之前 12、13、14 的名称是错的，16–19 当时未解）。名称来自 dcomp.dll 的公开 PDB 中发出该命令的函数【证】，标 * 的在 M0 中实际用过【测】：
+- `NtDCompositionProcessChannelBatchBuffer` 0x2f970 → command loop 0x31750, **20 opcodes** (jump table 0x31e6c). 26100, which
+  PocketNT targets, has 24 with **different numbers**, so `dcomp.cpp` cannot be used directly. [proven]
+- Opcodes (corrected by M0: the earlier names of 12, 13 and 14 were wrong, and 16-19 were not understood then). The names come
+  from the functions in dcomp.dll's public PDB that emit the command [proven]; those marked * were really used in M0 [measured]:
 
-  | 码 | 含义 | 大小 | 码 | 含义 | 大小 |
+  | Code | Meaning | Size | Code | Meaning | Size |
   |---|---|---|---|---|---|
-  | 0* | 嵌套用户缓冲 {指针, 长度} | 0x18 | 0xa | 句柄属性 | 0x18 |
-  | 1* | 创建资源 {id, 类型, 是否共享} | 0x10 | 0xb | 缓冲属性 | 0x10+对齐长度 |
-  | 2* | 打开共享资源 {id, 句柄, 类型} | 0x18 | 0xc* | **引用属性** {id, 属性, 目标 id} | 0x10 |
-  | 3* | 释放资源 | 8 | 0xd | 引用数组属性 | 0x10+4n |
-  | 4 | 取动画时间 | 0x18 | 0xe | 动画属性 | 0x10 |
-  | 5 | 交互捕获指针 | 0x20 | 0xf | 删除通知标记 | 0x10 |
-  | 6* | 取共享句柄（驱动写回命令的 +8） | 0x10 | 0x10* | 插入子 visual {父, 子, 在上, 参照} | 0x14 |
-  | 7 | 设置回调 id | 0xc | 0x11 | 鼠标重定向到窗口 | 0x48 |
-  | 8* | 整数属性 | 0x18 | 0x12 | 设置输入 | 未用 |
-  | 9* | 浮点属性 | 0x10 | 0x13* | 移除子 visual | 0xc |
+  | 0* | nested user buffer {pointer, length} | 0x18 | 0xa | handle property | 0x18 |
+  | 1* | create resource {id, type, shared or not} | 0x10 | 0xb | buffer property | 0x10+aligned length |
+  | 2* | open shared resource {id, handle, type} | 0x18 | 0xc* | **reference property** {id, property, target id} | 0x10 |
+  | 3* | release resource | 8 | 0xd | reference array property | 0x10+4n |
+  | 4 | get animation time | 0x18 | 0xe | animation property | 0x10 |
+  | 5 | capture pointer for interaction | 0x20 | 0xf | delete notification tag | 0x10 |
+  | 6* | get shared handle (the driver writes it back to +8 of the command) | 0x10 | 0x10* | insert child visual {parent, child, above, reference} | 0x14 |
+  | 7 | set callback id | 0xc | 0x11 | redirect mouse to window | 0x48 |
+  | 8* | integer property | 0x18 | 0x12 | set input | unused |
+  | 9* | float property | 0x10 | 0x13* | remove child visual | 0xc |
 
-- 资源工厂 0x33200：编号 7..133，**84 种有效类型**，每种一个编组类。【证】M0 逐个创建并释放，正好 84 种成功。【测】
-- dwmcore 端：0xc3db8 是最多 384 个分支的分派函数，0xc0100 有 132 个分支。前者是 MIL 命令分派：每条命令为 {u32 大小, u32 命令 1..0x180, 数据}，并逐条检查大小。【证】后者【推】是资源工厂。
+- Resource factory 0x33200: numbers 7..133, **84 valid types**, with one marshaller class each. [proven] M0 created and released
+  them one by one, and exactly 84 succeeded. [measured]
+- On the dwmcore side: 0xc3db8 is a dispatch function with up to 384 branches, 0xc0100 has 132 branches. The former dispatches the
+  MIL commands: each command is {u32 size, u32 command 1..0x180, data}, and the size of every command is checked. [proven] The
+  latter is [inferred] the resource factory.
 
-## 5. 三个方案
+## 5. Three designs
 
-### 5.1 数字
+### 5.1 Numbers
 
-| | 代码 | 需要的导入 |
+| | Code | Imports needed |
 |---|---|---|
-| win32kbase.sys 全部 | 1.84 MB，.text 1.31 MB | ntoskrnl 416、HAL 2、watchdog 30、msrpc 11 等，另有约 1350 个来自 win32kmin 的扩展名 |
-| win32kmin.sys 全部 | 164 KB | ntoskrnl 83、win32kbase 250 |
-| win32k* 三个文件合计 | | ntoskrnl+HAL 去重 429 个：111 个 ntdll 有同名函数，64 个是 PocketNT 已有的 Zw/Nt，**254 个要写** |
-| 再加 watchdog、dxgkrnl、dxgmms2、BasicRender、BasicDisplay | | 651 个，423 个要写 |
-| **只取 DComp**（48 个入口的调用闭包） | 175 KB，1277 段函数 | 137 个；其中 ntoskrnl+HAL 117：ntdll 同名 30，Zw/Nt 13（PocketNT 都有），**74 个要写** |
-| DComp + 合成表面 + 输入 sink（78 个入口） | 226 KB | 167 个；ntoskrnl+HAL 132，**82 个要写** |
-| NtMIT + NtRIM（33 个入口） | 293 KB | 408 个，其中 205 个来自 win32kmin |
+| All of win32kbase.sys | 1.84 MB, .text 1.31 MB | ntoskrnl 416, HAL 2, watchdog 30, msrpc 11 and others, plus about 1350 extension names from win32kmin |
+| All of win32kmin.sys | 164 KB | ntoskrnl 83, win32kbase 250 |
+| The three win32k* files together | | ntoskrnl+HAL 429 without duplicates: 111 have a function of the same name in ntdll, 64 are Zw/Nt calls PocketNT already has, **254 have to be written** |
+| Plus watchdog, dxgkrnl, dxgmms2, BasicRender, BasicDisplay | | 651, of which 423 have to be written |
+| **DComp only** (call closure of 48 entry points) | 175 KB, 1277 function fragments | 137; of these ntoskrnl+HAL 117: 30 of the same name in ntdll, 13 Zw/Nt (PocketNT has them all), **74 have to be written** |
+| DComp + composition surfaces + input sinks (78 entry points) | 226 KB | 167; ntoskrnl+HAL 132, **82 have to be written** |
+| NtMIT + NtRIM (33 entry points) | 293 KB | 408, of which 205 from win32kmin |
 
-闭包按直接调用、取地址和虚表计算；经注册回调的间接调用可能漏掉（M0 中有 19 段函数在闭包之外，但没有多出一个导入）。运行时实际用到的数字见 11.3。
+The closure is computed from direct calls, taken addresses and vtables; indirect calls through registered callbacks may be missed
+(in M0, 19 function fragments were outside the closure, but not one additional import turned up). The numbers really used at run
+time are in 11.3.
 
-### 5.2 在用户态运行内核代码的障碍
+### 5.2 Obstacles to running kernel code in user mode
 
-| 问题 | 结论 | 证据 |
+| Question | Conclusion | Evidence |
 |---|---|---|
-| 特权指令 | win32kbase、win32kmin、dxgkrnl、dxgmms2、watchdog、BasicRender、BasicDisplay 的代码中都没有 EL1 寄存器访问、tlbi、at、ic/dc、hvc、smc；只有 win32kbase 用到 FPCR/FPSR | 【证】全量反汇编 |
-| x18（内核态是 KPCR） | 函数内没有真正使用；匹配项都是数据被误解码 | 【证】逐个对照 .pdata；【测】x18 指向不可访问页，未触发 |
-| `svc #3` | win32kbase 75 处，win32kmin 55 处，全部紧跟在 `ret` 之后，不会顺序执行到；seccomp 仍应捕获并报告 | 【证】扫描全部代码 |
-| EPROCESS/ETHREAD 布局 | 不需要。对象都经 `Ps*`、`Ke*` 函数访问，未见对 `KeGetCurrentThread`（289 处）、`PsGetCurrentProcess`（94 处）返回值的直接字段访问 | 【证】检查了每个调用点之后的几条指令；【测】M0 把这些地址放在不可访问页上，跑过的代码没有一次直接访问 |
-| W32PROCESS/W32THREAD | 微软自己的结构，直接读写字段（+0xc、+0x118、+0x300）。DComp 闭包中 13 个函数取当前 W32PROCESS | 【证】需按其大小分配并调用 `DCompositionProcessCallout` |
-| 会话空间 | `MmMapViewInSessionSpace` 在 DComp 闭包中只有 2 个调用函数；PocketNT 的会话内存在各进程映射到同一地址 | 【证】`session.cpp` `map_session`，`MAP_FIXED_NOREPLACE` |
-| 多个 Linux 进程共享 | 映像的 .data 和内核池必须放进共享内存且地址相同；ERESOURCE、推锁、FastMutex 要用跨进程 futex | 【测】共享和锁成立；**进程在调用中途被杀时，锁能恢复，驱动数据不能**（11.4） |
-| 附加到别的进程 | 整个 win32kbase 有 8 处 `KeStackAttachProcess`；DComp 闭包中 3 个函数：0x1f7d8、0x2d488、`NtDCompositionDuplicateSwapchainHandleToDwm`。`GetConnectionBatch` 在 dwm 自己的进程里映射视图，不需要附加。**但会替别的进程解除映射**（`MmUnmapViewOfSection` 传入对方的 EPROCESS），只能请对方自己执行 | 【证】调用点；【测】0x2d488 的附加和跨进程解除映射都走到了 |
-| 异常 | 用 `__try` 读用户内存，静态链接处理函数，导入 `RtlUnwindEx`、`RtlRaiseException` | 【证】导入；【测】为这个映像分派 SIGSEGV 并按 .pdata 展开即可，不需要那两个导入 |
+| Privileged instructions | The code of win32kbase, win32kmin, dxgkrnl, dxgmms2, watchdog, BasicRender and BasicDisplay contains no EL1 register access, tlbi, at, ic/dc, hvc or smc; only win32kbase uses FPCR/FPSR | [proven] full disassembly |
+| x18 (the KPCR in kernel mode) | Not really used inside functions; the matches are all data decoded by mistake | [proven] each one compared with .pdata; [measured] x18 pointed to an inaccessible page, which was never hit |
+| `svc #3` | 75 places in win32kbase, 55 in win32kmin, all directly after a `ret`, so execution never falls into them; seccomp should still catch and report them | [proven] scan of all the code |
+| EPROCESS/ETHREAD layout | Not needed. Objects are always accessed through `Ps*` and `Ke*` functions; no direct field access was seen on the return values of `KeGetCurrentThread` (289 places) and `PsGetCurrentProcess` (94 places) | [proven] the few instructions after each call site were examined; [measured] M0 put these addresses on inaccessible pages, and the code that ran never accessed them directly |
+| W32PROCESS/W32THREAD | Microsoft's own structures, whose fields are read and written directly (+0xc, +0x118, +0x300). In the DComp closure 13 functions get the current W32PROCESS | [proven] It has to be allocated with the right size and `DCompositionProcessCallout` has to be called |
+| Session space | `MmMapViewInSessionSpace` has only 2 calling functions in the DComp closure; PocketNT's session memory is mapped at the same address in every process | [proven] `session.cpp` `map_session`, `MAP_FIXED_NOREPLACE` |
+| Sharing between several Linux processes | The image's .data and the kernel pool must be in shared memory at the same address; ERESOURCE, push locks and FastMutex need futexes that work across processes | [measured] sharing and locks work; **when a process is killed in the middle of a call, the locks can be recovered, the driver's data cannot** (11.4) |
+| Attaching to another process | All of win32kbase has 8 uses of `KeStackAttachProcess`; 3 functions in the DComp closure: 0x1f7d8, 0x2d488, `NtDCompositionDuplicateSwapchainHandleToDwm`. `GetConnectionBatch` maps its view in dwm's own process and needs no attach. **But it does unmap views on behalf of other processes** (`MmUnmapViewOfSection` with the other side's EPROCESS), and the only way is to ask the other side to do that itself | [proven] call sites; [measured] both the attach in 0x2d488 and the unmapping across processes were reached |
+| Exceptions | User memory is read under `__try`, the handler function is linked statically, and `RtlUnwindEx` and `RtlRaiseException` are imported | [proven] imports; [measured] it is enough to dispatch SIGSEGV for this image and unwind by .pdata; those two imports are not needed |
 
-### 5.3 比较
+### 5.3 Comparison
 
-| 方案 | 工作量 | 风险 | 判断 |
+| Design | Work | Risk | Verdict |
 |---|---|---|---|
-| a1：运行 dwm，内核半边自己写 | 大：84 种资源的编组、20 个操作码、批次与帧管理；MIL 命令格式要从 win32kbase 和 dwmcore 两边反推 | 高：没有 PDB，错一个字段 dwmcore 就可能 FailFast，难定位 | 后备 |
-| **a2：运行 dwm，内核半边用 win32kbase 的 DComp 代码** | 小到中：映像加载、约 74–82 个内核函数、异常分派（M0 已有可用的原型） | 中：初始化顺序和跨进程锁已由 M0 排除；剩下进程在调用中途被杀（11.4），以及 dwmcore/dcomp 真实使用时才走到的路径 | **推荐** |
-| b：整个 win32kbase+win32kmin 放到用户态 | 大：254 个内核函数，加对象类型、PnP、电源、会话、回调 | 高：输入、PnP、GDI 驱动都要到位才能起步 | 先不做。若 MinUser/MIT 自己写不动，再逐块扩大 a2 |
-| b+：连 dxgkrnl 一起 | 很大：423 个内核函数，且需要显示驱动 | 很高 | 不做，用 PocketNT 的 D3DKMT + WARP |
-| c：不要 dwm，自己的合成器解释批次 | 中 | **不成立**：外壳在 dwm.exe 内，UIX 直接接 dwmcore 的 MIL 通道 | 只留作单个 XAML 应用的调试手段 |
+| a1: run dwm, write the kernel half ourselves | Large: marshalling of 84 resource types, 20 opcodes, batch and frame management; the format of the MIL commands has to be reverse engineered from both win32kbase and dwmcore | High: there is no PDB, and one wrong field can make dwmcore FailFast, which is hard to locate | Fallback |
+| **a2: run dwm, use win32kbase's DComp code for the kernel half** | Small to medium: image loading, about 74-82 kernel functions, exception dispatch (M0 already has a working prototype) | Medium: M0 has ruled out the initialisation order and locks across processes; what remains is processes killed in the middle of a call (11.4) and paths reached only in real use by dwmcore/dcomp | **Recommended** |
+| b: put all of win32kbase+win32kmin in user mode | Large: 254 kernel functions, plus object types, PnP, power, sessions, callbacks | High: input, PnP and the GDI driver all have to be in place before anything starts | Not for now. If we cannot manage to write MinUser/MIT ourselves, extend a2 piece by piece |
+| b+: include dxgkrnl as well | Very large: 423 kernel functions, and a display driver is needed | Very high | Not done; use PocketNT's D3DKMT + WARP |
+| c: no dwm, our own compositor interprets the batches | Medium | **Does not hold**: the shell is inside dwm.exe, and UIX connects directly to dwmcore's MIL channel | Kept only as a means of debugging a single XAML application |
 
-推荐 a2 的理由：dwm.exe 不能省；协议两端都用微软同一版本的代码，不必知道 MIL 命令格式；障碍检查没有发现硬性阻挡；
-接口小，而且可以逐块替换或扩大。
+Reasons for recommending a2: dwm.exe cannot be left out; both ends of the protocol use Microsoft's code of the same version, so
+the format of the MIL commands does not have to be known; the check for obstacles found nothing that blocks it outright; the
+interface is small and can be replaced or extended piece by piece.
 
-wine-uwp 可以作旁证：它也判断原生 dcomp.dll 需要一整套内核合成调用，所以改为在 Wine 里重写 `Windows.UI.Composition`。
-那条路对本项目不够，因为 UIX 外壳绕过 `Windows.UI.Composition`。
+wine-uwp can serve as supporting evidence: it, too, concluded that the native dcomp.dll needs a whole set of kernel composition
+calls, and so rewrote `Windows.UI.Composition` in Wine instead. That way is not enough for this project, because the UIX shell
+bypasses `Windows.UI.Composition`.
 
-### 5.4 能推翻推荐的第一个实验（已做，未被推翻，见第 11 节）
+### 5.4 The first experiment that could overturn the recommendation (done, not overturned, see section 11)
 
-一个独立的 arm64 可执行文件，在测试 VM 上运行，不需要 NT：
+A standalone arm64 executable that runs on the test virtual machine and does not need NT:
 
-1. 按 PE 规则映射 win32kbase.sys，填 137 个导入；没写的一律打印名字后退出。
-2. 调用 `DCompositionSessionInitialize` 0x1241a8（其闭包只有 53 个导入）和 `DCompositionProcessCallout`。
-3. `NtDCompositionCreateConnection` → `CreateDwmChannel`、`CreateChannel` → 提交手工编码的“创建资源 + 设属性 + 释放” → `CommitChannel` → `BeginFrame` → `GetConnectionBatch`。
+1. Map win32kbase.sys by the PE rules and fill in the 137 imports; every one that is not written prints its name and exits.
+2. Call `DCompositionSessionInitialize` 0x1241a8 (whose closure has only 53 imports) and `DCompositionProcessCallout`.
+3. `NtDCompositionCreateConnection` → `CreateDwmChannel`, `CreateChannel` → submit a hand-encoded "create resource + set property +
+   release" → `CommitChannel` → `BeginFrame` → `GetConnectionBatch`.
 
-- **成立**：各步返回成功，取出的批次非空，内容随输入的属性变化。
-- **推翻**：初始化要求先跑完整的 `DriverEntry`/`NtUserInitialize`；或实际导入远超 137 个；或代码直接读 KPCR、EPROCESS。
-- 随后用两个进程、共享内存重做一次，验证最大的风险（跨进程数据和锁）。
+- **Holds**: every step returns success, the batch taken out is not empty, and its contents change with the properties put in.
+- **Overturned**: the initialisation requires the complete `DriverEntry`/`NtUserInitialize` to run first; or the imports really
+  used are far more than 137; or the code reads the KPCR or the EPROCESS directly.
+- Then repeat it with two processes and shared memory, to test the largest risk (data and locks across processes).
 
-第二个实验：dwm.exe + mDWM + dwmcore + WARP，画出一帧纯色。它检验另一半假设：dwmcore 能在我们的内核上输出画面。
+The second experiment: dwm.exe + mDWM + dwmcore + WARP draw one frame of a solid colour. It tests the other half of the
+assumption: that dwmcore can output a picture on our kernel.
 
-## 6. 启动 SystemSettings
+## 6. Launching SystemSettings
 
-1. **注册（首次启动）**。【证】
-   - PhoneProvisioner 处理 `mxipcold_*.provxml`（61 个）。Start 由 `mxipcold_start_03.provxml` 的 `AppMetadata` 注册，指向 `StartHostPackMan.xml`（ProductID `{5B04B775-356B-4AA0-AAF8-6491FFEA5602}`）。
-   - AppPreInstaller 处理 `MPAP_*.provxml`（57 个）。SystemSettings 由 `MPAP_systemsettings_001.provxml` 的 `AppInstall/InboxPackage` 注册，指向 `C:\Windows\SystemApps\Microsoft.Windows.SystemSettings_cw5n1h2txyewy\AppxManifest.xml`。
-   - 结果写入 `PackageManager\pacman.edb`（ESE）和 StateRepository。
-   - 【推】应在构建期或首次运行时做一次并保存数据库，不要每次启动都做。
-2. **点击磁贴**：Start 经 EmClient → ExecManServer 发出导航请求；modernexecserver.dll 处理现代应用。【推】由导入表得出，调用路径没有逐步追踪。
-3. **建进程**：ExecManServer 导入 `CreateProcessInChamberAsUser/Ex`，LaunchAppSvc 用 `NtCreateLowBoxToken` 创建 AppContainer 令牌。【证】导入
-4. **应用**：`SystemSettings.Phone.exe` 是 5 MB 的 ARM64 原生 XAML 程序（导入 wincorlib，不用 .NET），唯一声明的能力是 `internetClient`。【证】
-   需要 combase/RPCSS 激活、RuntimeBroker.exe（ExecManServer 中有其路径）、MrmCoreR 读 resources.pri、CoreMessaging。
-5. **窗口**：CoreWindow 由 Windows.UI.dll 建在 MinUser 上；没有 ApplicationFrameHost，状态栏和导航栏由 dwm 内的外壳画。【证】模块存在性；【推】分工
-6. **不能照搬**：wine-uwp 在 Win11 上用的激活登记 CLSID（`dea794e0-…`）在 15254 的 twinapi.appcore 中找不到。【证】
+1. **Registration (first boot)**. [proven]
+   - PhoneProvisioner processes `mxipcold_*.provxml` (61 files). Start is registered by the `AppMetadata` of
+     `mxipcold_start_03.provxml`, which points to `StartHostPackMan.xml` (ProductID `{5B04B775-356B-4AA0-AAF8-6491FFEA5602}`).
+   - AppPreInstaller processes `MPAP_*.provxml` (57 files). SystemSettings is registered by the `AppInstall/InboxPackage` of
+     `MPAP_systemsettings_001.provxml`, which points to
+     `C:\Windows\SystemApps\Microsoft.Windows.SystemSettings_cw5n1h2txyewy\AppxManifest.xml`.
+   - The results are written to `PackageManager\pacman.edb` (ESE) and to the StateRepository.
+   - [inferred] This should be done once, at build time or on the first run, and the databases kept, not repeated on every boot.
+2. **Tapping the tile**: Start sends a navigation request through EmClient → ExecManServer; modernexecserver.dll handles modern
+   applications. [inferred] From the import tables; the call path was not traced step by step.
+3. **Creating the process**: ExecManServer imports `CreateProcessInChamberAsUser/Ex`, and LaunchAppSvc creates the AppContainer
+   token with `NtCreateLowBoxToken`. [proven] imports
+4. **The application**: `SystemSettings.Phone.exe` is a 5 MB native ARM64 XAML program (it imports wincorlib and does not use
+   .NET); the only capability it declares is `internetClient`. [proven] It needs combase/RPCSS activation, RuntimeBroker.exe (its
+   path is in ExecManServer), MrmCoreR to read resources.pri, and CoreMessaging.
+5. **The window**: the CoreWindow is built by Windows.UI.dll on top of MinUser; there is no ApplicationFrameHost, and the status
+   bar and navigation bar are drawn by the shell inside dwm. [proven] that the modules exist; [inferred] the division of work
+6. **What cannot be copied**: the activation registration CLSID that wine-uwp uses on Win11 (`dea794e0-…`) is not found in the
+   twinapi.appcore of 15254. [proven]
 
-## 7. 可复用的已有知识
+## 7. Existing knowledge that can be reused
 
-- **PocketNT**：ALPC、WNF、作业、命名管道、会话共享内存、WARP 已有；services、lsass、svchost 可原样运行；csrss 被就地替代，没有 dwm，
-  跨进程 D3D11 纹理共享在 GPU 路径不支持。目标是 26100，TEB/PEB/系统调用结构要按 15254 重新核对。
-- **wine-uwp**（26200，但机制相通）：
-  - ALPC：`REPLY_MESSAGE`=0x1、`RELEASE_MESSAGE`=0x10000、`SYNC_REQUEST`=0x20000；发往任一服务端通信端口的消息都进**连接端口**的队列；
-    CoreMessagingRegistrar 要求 `NtAlpcImpersonateClientOfPort` 留下真实的模拟令牌，否则拒绝连接。
-  - UI 线程需要等待完成包（`Nt*WaitCompletionPacket`）与消息队列挂钩。
-  - `IActivatableApplication::Activate` 要从另一个线程调用，主线程阻塞在 `CoreApplication::Run`。
-  - 令牌属性 `WIN://SYSAPPID` 的值顺序是：包全名、PRAID、包系列名。
-  - `.winmd` 的 .text VirtualSize 会超出 `SizeOfImage`，映射时要截断而不是拒绝。
-- **megler-w10m**（15254.603 真机）：内核在每次返回用户态时把 x18 设为 TEB，用户自己写入 x18 的值不会保留；
-  TPIDR_EL0 按线程保存，15254 的 ntdll 不碰它。Android 侧的 TLS 因此可以与 Windows 代码共存。
+- **PocketNT**: ALPC, WNF, jobs, named pipes, shared session memory and WARP exist; services, lsass and svchost can run as they
+  are; csrss is replaced in place, there is no dwm, and sharing D3D11 textures across processes is not supported on the GPU path.
+  Its target is 26100, so the TEB, the PEB and the system call structures have to be checked again for 15254.
+- **wine-uwp** (26200, but the mechanisms are the same):
+  - ALPC: `REPLY_MESSAGE`=0x1, `RELEASE_MESSAGE`=0x10000, `SYNC_REQUEST`=0x20000; a message sent to any server communication port
+    goes into the queue of the **connection port**; CoreMessagingRegistrar requires that `NtAlpcImpersonateClientOfPort` leaves a
+    real impersonation token, otherwise it refuses the connection.
+  - A UI thread needs wait completion packets (`Nt*WaitCompletionPacket`) hooked up with the message queue.
+  - `IActivatableApplication::Activate` has to be called from another thread, while the main thread blocks in
+    `CoreApplication::Run`.
+  - The order of the values in the token attribute `WIN://SYSAPPID` is: package full name, PRAID, package family name.
+  - The .text VirtualSize of a `.winmd` can go beyond `SizeOfImage`; when mapping it, cut it off instead of refusing it.
+- **megler-w10m** (a real phone with 15254.603): the kernel sets x18 to the TEB on every return to user mode, and a value that the
+  user writes to x18 is not kept; TPIDR_EL0 is saved per thread, and the ntdll of 15254 does not touch it. The TLS of the Android
+  side can therefore coexist with Windows code.
 
-## 8. 到 Start 的里程碑
+## 8. Milestones on the way to Start
 
-| # | 内容 | 可观察的检查 |
+| # | Contents | Observable check |
 |---|---|---|
-| M0 **已通过** | win32kbase DComp 离线实验（5.4），单进程后双进程 | `GetConnectionBatch` 返回非空批次，内容随输入变化（第 11 节） |
-| M1 | 15254 的 smss、csrss、wininit、services、lsass 在会话 0 运行 | `Global\LSA_SUBSYSTEM_INITIALIZED` 和 `Global\SC_AutoStartComplete` 都被置位 |
-| M2 | RPCSS、DcomLaunch、CoreMessagingRegistrar；MinUser 可用 | 一个测试程序完成 `CoCreateInstance`；另一个用 MinUser 建窗口并收到自己投递的消息 |
-| M3 | dwm.exe + mDWM + dwmcore + WARP | 帧缓冲出现 dwmcore 的纯色帧，dwm 连续运行 60 秒 |
-| M4 | dcomp.dll 客户端：另一个进程提交一个带纯色内容的 visual | 帧缓冲指定位置是预期颜色；改偏移后颜色跟着移动 |
-| M5 | AccountProvSvc、UserManager、StorageSvc、LaunchAppSvc、sihost | SAM 中有 DefApps；三个 WNF 状态按序发布；sihost 记录 `NavigationServer Started` |
-| M6 | 换回 MobileUI（真实外壳） | `OnSystemUiLoaded`、`OnShellLoaded` 被调用；屏幕出现状态栏和导航栏 |
-| M7 | 预配：pacman 与 StateRepository 数据库 | pacman.edb 中能查到 `…5602`，StateRepository 中能查到 SystemSettings |
-| M8 | **Start** | StartHost.exe 运行，`WNF_SHL_START_READY` 被发布，磁贴可见 |
-| M9 | 触摸输入（NtMIT/NtRIM） | 滑动 Start 会滚动，按住磁贴有反馈 |
-| M10 | 启动 SystemSettings | 进程带 lowbox 令牌，设置首页首帧出现，返回键回到 Start |
+| M0 **passed** | Offline experiment with win32kbase's DComp (5.4), one process, then two | `GetConnectionBatch` returns a batch that is not empty, and its contents change with the input (section 11) |
+| M1 | smss, csrss, wininit, services and lsass of 15254 run in session 0 | `Global\LSA_SUBSYSTEM_INITIALIZED` and `Global\SC_AutoStartComplete` are both set |
+| M2 | RPCSS, DcomLaunch, CoreMessagingRegistrar; MinUser usable | One test program completes `CoCreateInstance`; another creates a window with MinUser and receives a message it posted itself |
+| M3 | dwm.exe + mDWM + dwmcore + WARP | A solid colour frame from dwmcore appears in the framebuffer, and dwm runs for 60 seconds without a break |
+| M4 | A dcomp.dll client: another process submits a visual with solid colour content | The framebuffer has the expected colour at the given position; the colour moves when the offset is changed |
+| M5 | AccountProvSvc, UserManager, StorageSvc, LaunchAppSvc, sihost | DefApps is in the SAM; the three WNF states are published in order; sihost logs `NavigationServer Started` |
+| M6 | Back to MobileUI (the real shell) | `OnSystemUiLoaded` and `OnShellLoaded` are called; the status bar and the navigation bar appear on the screen |
+| M7 | Provisioning: the pacman and StateRepository databases | `…5602` can be found in pacman.edb, and SystemSettings in the StateRepository |
+| M8 | **Start** | StartHost.exe runs, `WNF_SHL_START_READY` is published, the tiles are visible |
+| M9 | Touch input (NtMIT/NtRIM) | Swiping Start scrolls it, and pressing and holding a tile gives feedback |
+| M10 | Launching SystemSettings | The process has a lowbox token, the first frame of the Settings home page appears, and the Back button returns to Start |
 
-M0 与 M1–M2 可以并行；M7 的数据库可以提前准备。M5 之前可用 2 节的 API set 开关直接启动 dwm。
+M0 and M1-M2 can be done in parallel; the databases of M7 can be prepared in advance. Before M5, dwm can be started directly with
+the API set switch of section 2.
 
-## 9. 最大的未知
+## 9. The largest unknowns
 
-1. ~~DComp 代码的隐藏初始化~~：M0 已回答，只需设 3 个全局变量。剩下的问题是 dwmcore 和 dcomp.dll 真实运行时会不会走到没覆盖的代码（11.6）。
-2. **dwmcore 的显示输出**：桌面目标在 WARP 上用哪种交换链，如何到达显示器（VidPn 主表面，还是 `PresentMultiPlaneOverlay3`），没有追踪。M3 回答。
-3. **MinUser 与内核 CoreMessaging**：115 个调用只有 14 个同名实现；`NtMITCoreMsgK*` 协议未公开。这可能是 a2 之外最大的一块工作。
-   后备办法是把 a2 扩大到 MIT/RIM，代价是 408 个导入，并要带上 win32kmin。
-4. **进程死亡**：M0 证明调用之外被杀可以完全清理，调用中途被杀会损坏共享状态（11.4）。这对内核里所有跨进程共享的结构都适用，不只是合成。
-   dwm 自己被杀、合成会话重启没有测。
-5. **chamber 与能力检查**：SecRuntime、KSecExt.sys、LaunchAppSvc 对令牌内容的要求只看了导入和字符串。
-6. **预配在用户态内核上能否跑通**：ESE、PhoneProvisioner、AppXSvc 的依赖面没有量化。
-7. **ShellChrome 对电话、音频、传感器服务的依赖**：导入很多，缺席时是降级还是 FailFast 未知。
+1. ~~Hidden initialisation of the DComp code~~: answered by M0, only 3 global variables have to be set. The question that remains
+   is whether the real dwmcore and dcomp.dll will reach code that was not covered (11.6).
+2. **dwmcore's display output**: which kind of swap chain the desktop target uses on WARP, and how it reaches the display (the
+   VidPn primary surface, or `PresentMultiPlaneOverlay3`), was not traced. M3 will answer it.
+3. **MinUser and CoreMessaging in the kernel**: of 115 calls only 14 have an implementation of the same name; the `NtMITCoreMsgK*`
+   protocol is not public. This may be the largest piece of work apart from a2. The fallback is to extend a2 to MIT/RIM, at the
+   price of 408 imports, and win32kmin has to come along.
+4. **Process death**: M0 showed that a process killed outside a call can be cleaned up completely, and that one killed in the
+   middle of a call damages the shared state (11.4). This applies to every structure in the kernel that is shared between
+   processes, not only to composition. dwm itself being killed and the composition session being restarted were not tested.
+5. **Chambers and capability checks**: for what SecRuntime, KSecExt.sys and LaunchAppSvc require of the contents of tokens, only
+   the imports and strings were looked at.
+6. **Whether provisioning can run through on a user-mode kernel**: how much ESE, PhoneProvisioner and AppXSvc depend on was not
+   quantified.
+7. **ShellChrome's dependence on the telephony, audio and sensor services**: it has many imports; whether it degrades or calls
+   FailFast when they are absent is unknown.
 
-## 10. 工具与数据
+## 10. Tools and data
 
-- 分析用的一次性脚本（反向导入、调用闭包、WNF 名与模块对照、系统调用缺口）没有放进仓库；常用的工具在 `kernel/tools`。
-- 数据来源：875 份解码后的 manifest，和按 `priority` 合并后的注册表（216 983 个键值，不含 updateos）；用 `crates/w10m-image` 可以重新得到。
-- msdl 上没有公开 PDB：win32kbase、dwmcore、CoreMessaging、CoreUIComponents、ntoskrnl、ShellChrome、StartMenu、MinUser、usermgr、
-  ExecManServer、ISM、Windows.UI、twinapi.appcore。有的：dwm、dcomp、mDWM、dwminit、dwmmobile、MobileUI、UIXMobile、UIXRender、sihost、
-  wininit、win32k、win32kmin、win32u。
+- The one-off scripts used for the analysis (reverse imports, call closure, WNF names against modules, system call gaps) were not
+  put into the repository; the tools in regular use are in `kernel/tools`.
+- Data sources: the 875 decoded manifests and the registry merged from them by `priority` (216,983 values, without updateos); both
+  can be produced again with `crates/w10m-image`.
+- No public PDB on msdl: win32kbase, dwmcore, CoreMessaging, CoreUIComponents, ntoskrnl, ShellChrome, StartMenu, MinUser, usermgr,
+  ExecManServer, ISM, Windows.UI, twinapi.appcore. Available: dwm, dcomp, mDWM, dwminit, dwmmobile, MobileUI, UIXMobile,
+  UIXRender, sihost, wininit, win32k, win32kmin, win32u.
 
-## 11. M0 实验：在用户态运行 win32kbase 的 DComp 代码
+## 11. The M0 experiment: running win32kbase's DComp code in user mode
 
-实验是一个独立的程序（C++ 加少量汇编，约 1140 行，用 NDK 编译的普通 arm64 程序），不在仓库里；其中可用的部分已移入内核（`kernel/src/dcomp/`）。**结果：通过。驱动没有打任何补丁。**
+The experiment is a standalone program (C++ with a little assembly, about 1140 lines, an ordinary arm64 program built with the
+NDK) and is not in the repository; the usable parts of it have been moved into the kernel (`kernel/src/dcomp/`). **Result: passed.
+The driver was not patched in any way.**
 
-环境：测试 VM（Android 16，内核 6.12，4 KB 页，6 核，SELinux 关闭，adb shell 权限）。**没有在 App 沙盒内跑过。**
+Environment: test virtual machine (Android 16, kernel 6.12, 4 KB pages, 6 cores, SELinux off, adb shell privileges). **It was not
+run inside the app sandbox.**
 
-### 11.1 做法
+### 11.1 How it was done
 
-- 映像映射在首选基址 0x1c0000000；代码和只读段（含导入表）每个进程私有，可写段（.data 等）来自会话 memfd，各进程共享。
-- 会话内存 256 MB 固定在 0x1d0000000，放内核池、对象、句柄表、锁和每线程记录。
-- EPROCESS、KTHREAD 用不可访问页上的假地址，执行驱动代码时 x18 指向不可访问页：任何直接访问都会触发 SIGSEGV 并报告位置。
-- 1824 个导入全部绑定，没写的那些一调用就打印名字和调用栈并停止。新分配的池内存填 0xA5，释放后填 0xDD。
+- The image is mapped at its preferred base 0x1c0000000; code and read-only sections (including the import table) are private to
+  each process, writable sections (.data and others) come from the session memfd and are shared by the processes.
+- The session memory is 256 MB, fixed at 0x1d0000000, and holds the kernel pool, objects, handle table, locks and per-thread
+  records.
+- EPROCESS and KTHREAD are fake addresses on inaccessible pages, and x18 points to an inaccessible page while driver code runs:
+  any direct access raises SIGSEGV and its location is reported.
+- All 1824 imports are bound; those not written print their name and the call stack as soon as they are called, and stop. Newly
+  allocated pool memory is filled with 0xA5, and with 0xDD after it is freed.
 
-### 11.2 观察到的结果【测】
+### 11.2 Observed results [measured]
 
-**单进程（25 项检查全部通过）**
+**One process (all 25 checks passed)**
 
-- 输入：创建 visual 1、2；2 的宽 = 320；2 的相对偏移 X = 0.25；把 2 插到 1 下。取出的命令批次共 0x74 字节：
+- Input: create visuals 1 and 2; width of 2 = 320; relative offset X of 2 = 0.25; insert 2 under 1. The command batch taken out
+  has 0x74 bytes in total:
 
   ```
-  10 | 017 | 2, 1f              创建 2，类型 0x1f
-  10 | 017 | 1, 1f              创建 1
-  14 | 03a | 1, 2, 0            把 2 插入 1，位置 0
-  1c | 02e | 2, 320.0, 0        大小：两个 double
-  24 | 02d | 2, 0.25, 0, …      相对偏移：double
+  10 | 017 | 2, 1f              create 2, type 0x1f
+  10 | 017 | 1, 1f              create 1
+  14 | 03a | 1, 2, 0            insert 2 into 1, position 0
+  1c | 02e | 2, 320.0, 0        size: two doubles
+  24 | 02d | 2, 0.25, 0, …      relative offset: double
   ```
-  每行依次是大小、命令号、数据。大小与 dwmcore 分派函数检查的值全部一致。
-- 外层是 0x28 字节的链表节点 {类型, 大小, 下一个, 通道号, …}：5 打开通道，6 关闭通道，7 命令，8 同步；与 dwmcore 循环处理的 5..8 一致。
-- 内容随输入变化：只改宽度，下一批就只有一条 02e；整数属性不变时不发；不透明度 7.0 被截成 1.0；隐藏变成“移除子节点”，显示变成“插入”；
-  50 次提交按顺序到达；第二个通道互不干扰。应用的资源 id 与 DWM 看到的 id 不同（5→3、40→3），由驱动映射。
-- 84 种资源类型逐一创建、释放，每条命令的大小都能通过 dwmcore 的检查。
-- 错误处理：不存在的资源 c0000022，无效类型或操作码 c000000d，坏句柄 c0000008，类型不符 c0000024。
-- 异常：5 种坏用户指针（不可访问或只读，含在 memcpy 内部出错）都由驱动自己的 `__try` 变成 c0000005，没有遗留的锁。
-- 收尾后没有遗留的池块（多出的 3 个属于实验程序自己）。
+  Each line has size, command number and data. The sizes all agree with the values that dwmcore's dispatch function checks.
+- Around it is a linked list node of 0x28 bytes {type, size, next, channel number, ...}: 5 opens a channel, 6 closes a channel, 7
+  is commands, 8 is synchronisation; this agrees with the 5..8 that dwmcore's loop handles.
+- The contents change with the input: when only the width is changed, the next batch has a single 02e; an integer property that
+  does not change is not sent; an opacity of 7.0 is cut to 1.0; hiding becomes "remove child", showing becomes "insert"; 50
+  commits arrive in order; a second channel does not interfere. The application's resource ids differ from the ids that DWM sees
+  (5→3, 40→3); the driver maps them.
+- The 84 resource types were created and released one by one, and the size of every command passes dwmcore's checks.
+- Error handling: a resource that does not exist c0000022, invalid type or opcode c000000d, bad handle c0000008, type mismatch
+  c0000024.
+- Exceptions: 5 kinds of bad user pointer (inaccessible or read-only, including faults inside memcpy) were all turned into
+  c0000005 by the driver's own `__try`, and no locks were left behind.
+- After the teardown no pool blocks were left over (the 3 extra ones belong to the test program itself).
 
-**多进程（10 项检查全部通过；每个应用都是 fork+exec，地址布局不同）**
+**Several processes (all 10 checks passed; every application is a fork+exec with a different address layout)**
 
-- 一个应用提交 500 次，DWM 进程按顺序全部收到。
-- 应用 1 创建共享目标并取得句柄，复制给应用 2，应用 2 打开后放进自己的树，两半的命令都到达 DWM。
-- 应用创建共享内存段（类型 0x64），驱动附加到 DWM 进程，为它生成一个自己的句柄；DWM 用命令 0x180 里的句柄读到了应用写入的内容。
-- 应用调用 `CreateDwmChannel` 被拒绝（c0000022）；84 种资源应用都可以创建。
-- 4 个进程共 8 个线程同时提交、DWM 同时取帧：24000 次提交约 0.04–0.11 秒，不丢不乱。锁获取约 15 万次，跨线程争用约 800–2200 次。
+- One application makes 500 commits, and the DWM process receives them all in order.
+- Application 1 creates a shared target and gets its handle, which is duplicated to application 2; application 2 opens it and puts
+  it into its own tree, and the commands of both halves reach DWM.
+- An application creates a shared memory section (type 0x64), and the driver attaches to the DWM process and makes a handle of its
+  own for it; with the handle in command 0x180, DWM read what the application had written.
+- `CreateDwmChannel` called by an application is refused (c0000022); applications can create all 84 resource types.
+- 4 processes with 8 threads in total commit at the same time while DWM takes frames: 24,000 commits in about 0.04-0.11 seconds,
+  nothing lost or out of order. About 150,000 lock acquisitions, with about 800-2200 contentions between threads.
 
-### 11.3 数字
+### 11.3 Numbers
 
-| | 静态统计 | 运行时【测】 |
+| | Static count | At run time [measured] |
 |---|---|---|
-| 导入总数 | 137 | **66**（会话初始化 22，最小路径 36，单进程全部 63） |
-| 其中 ntoskrnl+HAL | 117 | **60** |
-| 其中“要新写”的 | 74 | **37** |
-| 闭包之外多出来的 | – | **0** |
-| 函数段 | 1277 段，175 KB | 单进程跑到 341 段，其中 322 段在闭包内（约 55 KB，三分之一） |
+| Imports in total | 137 | **66** (session initialisation 22, minimal path 36, all of the single-process part 63) |
+| Of these ntoskrnl+HAL | 117 | **60** |
+| Of these "to be newly written" | 74 | **37** |
+| Additional ones outside the closure | - | **0** |
+| Function fragments | 1277 fragments, 175 KB | 341 fragments reached with one process, 322 of them inside the closure (about 55 KB, one third) |
 
-实验里写了 109 个导入（闭包中 108 个）。闭包中没写的有 29 个：3 个 DWM 缩略图扩展、FastMutex 一对、6 个 Rtl 字符串/原子表/位图函数、
-5 个注册表相关、2 个栈回溯、`ZwOpenProcess`、`ZwQueryInformationProcess`、`KeAddSystemServiceTable`、`SeExports` 等。
+109 imports were written for the experiment (108 of them in the closure). 29 in the closure were not written: 3 DWM thumbnail
+extensions, a FastMutex pair, 6 Rtl string/atom table/bitmap functions, 5 for the registry, 2 for stack traces, `ZwOpenProcess`,
+`ZwQueryInformationProcess`, `KeAddSystemServiceTable`, `SeExports` and others.
 
-**需要预先设置的全局变量只有 3 个**（其余由 `DCompositionSessionInitialize` 自己设置）：
+**Only 3 global variables have to be set in advance** (the rest are set by `DCompositionSessionInitialize` itself):
 
-| 地址 | 内容 | 正常由谁设置 | 实验中的值 |
+| Address | Contents | Normally set by | Value in the experiment |
 |---|---|---|---|
-| 0x162010 | 会话号 gSessionId | DriverEntry 一侧 | 1 |
-| 0x166af0 | W32UserProbeAddress | DriverEntry 一侧 | 0x7fffffff0000；不设时 CommitChannel 在 0x370fc 出错 |
-| 0x167b78 | DWM 的 EPROCESS | `NtUserRegisterSessionPort`（0x71320） | DWM 进程的假地址 |
+| 0x162010 | Session number gSessionId | The DriverEntry side | 1 |
+| 0x166af0 | W32UserProbeAddress | The DriverEntry side | 0x7fffffff0000; if it is not set, CommitChannel fails at 0x370fc |
+| 0x167b78 | DWM's EPROCESS | `NtUserRegisterSessionPort` (0x71320) | The fake address of the DWM process |
 
-另外要为每个进程分配 W32PROCESS（大小取导出变量 `W32ProcessSize`，首字段是 EPROCESS），再调用 `DCompositionProcessCallout`；
-composition 对象的打开、关闭、删除要转给 `W32CalloutDispatch` 的 19、20、21 号。手机上会话号应为 0，实验用的是 1【推】不影响。
+In addition a W32PROCESS has to be allocated for every process (its size comes from the exported variable `W32ProcessSize`, its
+first field is the EPROCESS), and then `DCompositionProcessCallout` has to be called; opening, closing and deleting composition
+objects has to be forwarded to numbers 19, 20 and 21 of `W32CalloutDispatch`. On the phone the session number should be 0; the
+experiment used 1, which [inferred] makes no difference.
 
-**直接访问和特权指令**：KPCR（x18）0 次，EPROCESS 0 次，KTHREAD 0 次，EL1 或特权指令 0 次。会话空间只经 `MmMapViewInSessionSpace` 等函数使用。
+**Direct accesses and privileged instructions**: KPCR (x18) 0 times, EPROCESS 0 times, KTHREAD 0 times, EL1 or privileged
+instructions 0 times. Session space is used only through functions such as `MmMapViewInSessionSpace`.
 
-### 11.4 进程被杀
+### 11.4 Killed processes
 
-被杀的应用由 DWM 进程里的另一个线程清理：恢复锁，再调用 `DCompositionProcessCallout(w, 0)`，关闭句柄。【测】
+A killed application is cleaned up by another thread in the DWM process: it recovers the locks, then calls
+`DCompositionProcessCallout(w, 0)` and closes the handles. [measured]
 
-| 被杀的位置 | 应用在做什么 | 次数 | 结果 |
+| Where it was killed | What the application was doing | Count | Result |
 |---|---|---|---|
-| 系统调用返回处（NT 的做法） | 反复提交 | 91 500 | 0 次失败，通道和进程对象全部释放 |
-| 同上 | 反复创建、共享、释放资源和通道 | 34 000 | 0 次失败；约每 20 次多出一个 0x90 字节的批次对象，来源未查 |
-| 任意一条指令 | 反复提交 | 162 000 | 全部继续运行（锁都恢复了），有泄漏；另有 1 次崩溃，见下 |
-| 任意一条指令 | 反复创建、共享、释放 | 约 33 000（49 轮） | **29 轮以 DWM 进程崩溃告终**，约每 1150 次一次 |
+| On return from a system call (what NT does) | Committing repeatedly | 91,500 | 0 failures, all channels and process objects released |
+| Same | Repeatedly creating, sharing and releasing resources and channels | 34,000 | 0 failures; about once in every 20 times one batch object of 0x90 bytes too many, origin not investigated |
+| At any instruction | Committing repeatedly | 162,000 | Everything kept running (the locks were all recovered), with leaks; in addition 1 crash, see below |
+| At any instruction | Repeatedly creating, sharing and releasing | about 33,000 (49 rounds) | **29 rounds ended with a crash of the DWM process**, about once in every 1150 times |
 
-- 最后一行的崩溃包括：批次节点指向已解除映射的内存，内容是 0xA5 或 0xDD（未初始化或已释放），以及驱动自己在 0x3bc08 读空指针。
-  没有崩溃的那些轮次也留下了从未关闭的通道（DWM 会一直显示死掉的应用）和未释放的进程对象。
-- 类型 0x27 同一时间只允许一个进程拥有（0x8b0c8 记录拥有者）。拥有者在调用中途被杀后，其他进程创建 0x27 和 0x2a 一直得到 c0000022。
-- “任意指令、反复提交”中的 1 次崩溃：实验程序先增加队列计数、后写内容，被杀在两者之间就会解除错误的映射。故意在那里杀死，得到同样的崩溃；
-  改正顺序后 34 500 次没有再出现。【推】原因就是它，因为改正之前也很少出现。
+- The crashes of the last row include: batch nodes that point to memory already unmapped, with contents of 0xA5 or 0xDD
+  (uninitialised or already freed), and the driver itself reading a null pointer at 0x3bc08. The rounds without a crash also left
+  channels that were never closed (DWM would go on showing the dead application for ever) and process objects that were not
+  released.
+- Type 0x27 may be owned by only one process at a time (0x8b0c8 records the owner). After its owner was killed in the middle of a
+  call, other processes that created 0x27 and 0x2a always got c0000022.
+- The 1 crash under "any instruction, committing repeatedly": the test program first incremented the queue's counter and then
+  wrote the contents, so a kill between the two made it undo the wrong mapping. Killing it there on purpose gave the same crash;
+  after the order was corrected it did not appear again in 34,500 times. [inferred] This was the cause; only inferred, because it
+  was also rare before the correction.
 
-**结论**【推】：在每个线程的记录里登记所持的锁，足以让锁恢复，但驱动的链表和计数可能只改了一半，这从外面修不好。可行的做法：
+**Conclusion** [inferred]: registering the locks held in each thread's record is enough to recover the locks, but the driver's
+lists and counters may be only half changed, and that cannot be repaired from outside. What can be done:
 
-1. 每个线程记录“是否正在内核调用中”（实验里的 `in_drv`）。进程死亡时该标记为 0，就按正常流程清理，表中前两行说明这是可靠的。
-2. 标记不为 0，就恢复锁，然后重启图形会话（dwm 和应用）。Android 通常杀后台空闲进程，这时标记几乎总是 0；
-   一次“改属性、处理、提交”约 1 微秒，前台应用每秒 60 帧时，处在调用中的时间也远小于 1%。
-3. 若以后发现不够，再把这些调用转到不会单独被杀的会话宿主进程中执行，代价是每次调用一次进程切换，并要复制用户指针指向的数据。
+1. Every thread records whether it is "in a kernel call right now" (`in_drv` in the experiment). If the mark is 0 when the process
+   dies, clean up in the normal way; the first two rows of the table show that this is reliable.
+2. If the mark is not 0, recover the locks and then restart the graphics session (dwm and the applications). Android usually kills
+   idle processes in the background, and then the mark is almost always 0; one "change a property, process, commit" takes about 1
+   microsecond, so even a foreground application with 60 frames per second spends far less than 1% of the time in a call.
+3. If this later turns out not to be enough, move these calls into a session host process that is not killed on its own; the price
+   is one process switch per call, and the data that user pointers point to has to be copied.
 
-### 11.5 实验中查清的问题
+### 11.5 Problems cleared up during the experiment
 
-实验程序自己的错误，移植到内核时要避免：
+Mistakes of the test program itself, to be avoided when it is ported into the kernel:
 
-- 内核句柄表是全局的，却用了各进程自己的锁，4 个进程同时创建通道时偶发失败。加专用锁后，同一压力测试由 3 轮中 2 轮失败变为 0。
-- 清理线程不能是合成线程本身：它可能正等着死者持有的锁。清理线程也必须事先加入会话。
-- 跨进程解除映射的队列要能容纳对方的全部映射，64 项会溢出。对方长时间不进入内核时，这些映射一直不释放，正式实现要能唤醒它。
-- 更新共享结构时要按“被杀只会泄漏、不会多释放”的顺序写：先加引用再登记，先写内容再加计数。
+- The kernel handle table is global but was used with a lock of each process's own, so 4 processes creating channels at the same
+  time failed now and then. With a dedicated lock, the same stress test went from 2 failed rounds out of 3 to 0.
+- The cleanup thread must not be the composition thread itself, which may just be waiting for a lock the dead process holds. The
+  cleanup thread must also have joined the session beforehand.
+- The queue for unmapping across processes must have room for all the mappings of the other side; 64 entries overflow. When the
+  other side does not enter the kernel for a long time, these mappings are not released, so the real implementation must be able
+  to wake it up.
+- Updates of shared structures have to be written in the order in which "a kill can only leak, never release too much": first take
+  the reference and then register it, first write the contents and then increment the counter.
 
-驱动本身的行为：
+Behaviour of the driver itself:
 
-- `NtDCompositionCreateConnection` **不检查调用者**。应用调用它之后，DWM 取帧时在 0x20d08 崩溃。内核应在外面拦住非 DWM 进程。【测】崩溃；【推】原因是连接被重新初始化
-- 应用不等待就连续提交时，批次会一直堆积，直到会话内存（256 MB）用完。正式实现需要每进程配额。
+- `NtDCompositionCreateConnection` **does not check its caller**. After an application had called it, DWM crashed at 0x20d08 when
+  it took a frame. The kernel should stop processes other than DWM outside. [measured] the crash; [inferred] the cause is that the
+  connection was initialised again
+- When an application commits continuously without waiting, the batches pile up until the session memory (256 MB) is used up. The
+  real implementation needs a quota per process.
 
-### 11.6 没有覆盖的部分
+### 11.6 What was not covered
 
-- 真实的 dwmcore.dll 和 dcomp.dll 没有参与，两端都是手写的；命令只按大小核对，没有检验 dwmcore 是否接受其内容。
-- 48 个入口用了 14 个。没用到的包括同步对象、等待通道、丢弃帧、帧统计、指针捕获、DWM 批次提交。
-- 动画、合成表面和交换链、输入 sink、Token、缩略图没有测；84 种资源只测了创建和释放，属性只测了 0x1f、0x84、0x64。
-- 打开共享对象时的安全检查：驱动生成了安全描述符，实验没有执行检查。
-- dwm 被杀后重新连接、图形会话重启（11.4 的做法 2 依赖它）、App 沙盒和 SELinux、`__finally` 和多层展开、把映射放进别的进程（从未被请求）。
+- The real dwmcore.dll and dcomp.dll did not take part, both ends were written by hand; the commands were checked only by size,
+  and whether dwmcore accepts their contents was not tested.
+- 14 of the 48 entry points were used. Those not used include synchronisation objects, waiting for a channel, discarding a frame,
+  frame statistics, pointer capture and DWM batch submission.
+- Animations, composition surfaces and swap chains, input sinks, Token and thumbnails were not tested; of the 84 resource types
+  only creation and release were tested, and properties only for 0x1f, 0x84 and 0x64.
+- The security check when a shared object is opened: the driver generates a security descriptor, but the experiment did not
+  perform the check.
+- Reconnecting after dwm was killed, restarting the graphics session (which item 2 of 11.4 depends on), the app sandbox and
+  SELinux, `__finally` and unwinding through several levels, and putting mappings into another process (never requested).
 
-### 11.7 判断
+### 11.7 Verdict
 
-- 推荐不变：**采用 a2**。最可能推翻它的两件事（隐藏初始化、跨进程数据和锁）都没有发生。a1 只作为单个资源类型出问题时的局部替换。
-  进程中途被杀的问题换成 a1 也存在：只要共享状态由应用进程直接修改就会有。
-- 移入内核时可直接用的：映像加载（`pe.cpp`）、异常分派（`seh.cpp`）、导入跳板（`thunk.S`、`drv.cpp`）、锁和恢复（`ntos.cpp`、`session.cpp`）。
-  要换掉的：对象、句柄、事件、区段、令牌，改接内核已有的实现；池可以沿用。
-- 剩余工作：① 上述对接；② 29 个未写的导入，按走到的先后补；③ 合成表面和输入 sink 的 30 个入口（静态上再加 8 个要写的函数）；
-  ④ 进程死亡通知接到内核的进程管理，加上 11.4 的标记和图形会话重启；⑤ 打开共享对象的安全检查（可先放行）；
-  ⑥ 非 DWM 进程的入口检查和每进程内存配额；⑦ `__finally` 的展开。
-- 下一个能推翻推荐的实验是 M3：真实的 dwmcore 用这套代码取批次并画出一帧。
+- The recommendation stays: **adopt a2**. The two things most likely to overturn it (hidden initialisation, data and locks across
+  processes) did not happen. a1 is only a local replacement in case a single resource type causes trouble. The problem of
+  processes killed in the middle of a call would exist with a1 too: it comes whenever application processes change the shared
+  state directly.
+- What can be used directly when this moves into the kernel: image loading (`pe.cpp`), exception dispatch (`seh.cpp`), import
+  thunks (`thunk.S`, `drv.cpp`), locks and recovery (`ntos.cpp`, `session.cpp`). What has to be exchanged: objects, handles,
+  events, sections and tokens, which connect to the kernel's existing implementations instead; the pool can be kept.
+- Remaining work: (1) connecting the parts above; (2) the 29 imports not written, added in the order in which they are reached;
+  (3) the 30 entry points of composition surfaces and input sinks (statically 8 more functions to write); (4) connecting the
+  notification of process death to the kernel's process management, with the mark of 11.4 and the restart of the graphics session;
+  (5) the security check when a shared object is opened (can let everything through at first); (6) the entry check for processes
+  other than DWM and the memory quota per process; (7) unwinding of `__finally`.
+- The next experiment that can overturn the recommendation is M3: the real dwmcore takes batches through this code and draws a
+  frame.

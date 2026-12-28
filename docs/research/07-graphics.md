@@ -1,716 +1,884 @@
-# 07 图形：从 dwm.exe 到帧缓冲
+# 07 Graphics: from dwm.exe to the framebuffer
 
-状态（2026-12-26）：M3、M4 通过。正常开机时，未修改的外壳（dwm.exe、MobileUI）和第一个应用 oobe.exe 显示在屏幕上：
-首次开机的 “Welcome” 页，触摸 “Next” 后进入第二页（第 12 节）。
-在调试盘上（跳过了 oobe，第 13 节），Start、设置、存储和文件资源管理器也能从触摸启动并显示自己的画面。
-画面都由 dwmcore、dxgi、d3d11 和 d3d10warp.dll 在我们的内核上画出。没有修改任何微软文件，也没有内存补丁。
+**English** · [简体中文](07-graphics.zh-CN.md)
 
-标注：**【观察】** 来自运行日志、反汇编或公开符号；**【推断】** 由观察推出，没有单独验证。
+Status (2026-12-26): M3 and M4 have passed. In a normal boot the unmodified shell (dwm.exe, MobileUI) and the first app, oobe.exe,
+are shown on the screen: the "Welcome" page of the first boot and, after touching "Next", the second page (section 12). On the
+debug drives (where oobe was skipped, section 13), Start, Settings, Storage and File Explorer can also be started by touch and
+show their own pictures. All pictures are drawn by dwmcore, dxgi, d3d11 and d3d10warp.dll on our kernel. No Microsoft file was
+modified, and there is no memory patch.
 
-## 1. 结果与证据
+Marks: **[observed]** comes from run logs, disassembly or public symbols; **[inferred]** is concluded from observations and was
+not verified separately.
 
-| 项 | 结果 |
+## 1. Results and evidence
+
+| Item | Result |
 |---|---|
-| 测试 | `kernel/tests/run.sh dwm`，连续运行 62 秒，通过 |
-| 进程 | 第 8 秒和第 63 秒是同一进程（启动时间相同），23–25 个线程，约 96–121 MB（两次运行） |
-| 空闲耗电 | 这 55 秒内共用 3–5 个时钟滴答的 CPU |
-| 画面 | 1440x2560，每行一种颜色；顶部 (0,255,0)，底部 (170,170,170)，与请求一致（线性 0.4 = sRGB 170） |
-| 回归 | 当时 29 项，画面的各项都通过 |
+| Test | `kernel/tests/run.sh dwm`, ran for 62 seconds without a break, passed |
+| Process | The same process at second 8 and at second 63 (same start time), 23-25 threads, about 96-121 MB (two runs) |
+| Idle power use | 3-5 clock ticks of CPU in total during these 55 seconds |
+| Picture | 1440x2560, one colour per row; top (0,255,0), bottom (170,170,170), as requested (linear 0.4 = sRGB 170) |
+| Regression tests | 29 at that time; all those about the picture passed |
 
-**与计划不同的一点**：计划写的是“不带外壳的 mDWM.dll”。mDWM.dll 能启动合成器，但从不创建显示目标，
-因此永远不会画出任何东西【观察】。所以测试用的是我们自己的 `dwmhost.dll`（`kernel/tests/gfx/dwmhost.c`）：
-导出与 mDWM 相同，另外创建一个桌面目标和一个渐变背景。它只在调试选项 `POCKETNT_APISET` 指定时加载，默认关闭，
-系统文件没有改动。M6 换成真正的 MobileUI 后不再需要它。
+**One difference from the plan**: the plan says "mDWM.dll without the shell". mDWM.dll can start the compositor, but it never
+creates a display target, so it will never draw anything [observed]. The test therefore uses our own `dwmhost.dll`
+(`kernel/tests/gfx/dwmhost.c`): it has the same exports as mDWM, and in addition creates a desktop target and a gradient
+background. It is loaded only when the debug option `POCKETNT_APISET` names it, which is off by default; no system file was
+changed. Once M6 puts the real MobileUI in its place, it is no longer needed.
 
-**没有验证的**：
-- 只在测试 VM 的 shell 用户下运行过，没有在 App 里运行；VM 关闭了 SELinux，驱动代码在共享内存中的可执行映射在真机上是否允许仍未知。
-- 帧率和 WARP 的开销见第 10.2 节，图形进程死亡的处理见第 10.4 节。
+**Not verified**:
+- It has run only as the shell user of the test virtual machine, not inside the app; the virtual machine has SELinux turned off,
+  and whether executable mappings of the driver code in shared memory are allowed on a real phone is still unknown.
+- For frame rates and the cost of WARP see section 10.2, for how the death of a graphics process is handled see section 10.4.
 
-## 2. 桌面画面怎样到达显示器（原未决问题 2）
+## 2. How the desktop's picture reaches the display (former open question 2)
 
-【观察】一帧的顺序：
+[observed] The order of events in one frame:
 
 1. `NtDCompositionBeginFrame` → `GetConnectionBatch` → `GetFrameLegacyTokens` → `GetFrameSurfaceUpdates`
-2. 首帧：`D3DKMTCreateDevice`，创建 BGRA8（格式 87）1440x2560 的主表面，`SetVidPnSourceOwner1`，`SetDisplayMode`
-3. WARP 用自己的线程绘制，`D3DKMTRender` 只提交同步命令
-4. `D3DKMTPresent`：窗口为 0，标志 `0x401004`（Flip、PresentCountValid、PresentRegionsValid），令牌模型 0
-5. `ConfirmFrame` → `SetSyncRefreshCountWaitTarget` → 等垂直消隐事件 → `DiscardFrame`
-6. `D3DKMTGetDeviceState` 类型 4，读取呈现统计
+2. First frame: `D3DKMTCreateDevice`, create a BGRA8 (format 87) primary surface of 1440x2560, `SetVidPnSourceOwner1`,
+   `SetDisplayMode`
+3. WARP draws with its own threads; `D3DKMTRender` submits only synchronisation commands
+4. `D3DKMTPresent`: window 0, flags `0x401004` (Flip, PresentCountValid, PresentRegionsValid), token model 0
+5. `ConfirmFrame` → `SetSyncRefreshCountWaitTarget` → wait for the vertical blank event → `DiscardFrame`
+6. `D3DKMTGetDeviceState` type 4, reads the present statistics
 
-结论：dwmcore 不经过合成表面，也不用呈现令牌，而是**直接翻转显示源的主表面**。
+Conclusion: dwmcore does not go through composition surfaces and does not use present tokens; it **flips the primary surface of
+the display source directly**.
 
-我们的实现（`win32k/scanout.cpp`）：翻转时把新的部分复制到共享帧缓冲并通知会话宿主；宿主从此不再自己合成窗口，
-只转发“这一部分变了”。到 App 的协议没有变化。因为复制在 Present 返回前完成，缓冲区立即可以重用。
+Our implementation (`win32k/scanout.cpp`): on a flip, what is new is copied into the shared framebuffer and the session host is
+notified; from then on the host no longer composes windows itself and only passes on "this part has changed". The protocol to the
+app has not changed. Because the copy is finished before Present returns, the buffer can be reused at once.
 
-### 2.1 显示目标为什么一开始是空的
+### 2.1 Why the display target was empty at first
 
-【观察】dwmcore 把没有显示目标的情况当作“被遮挡”（`0x087A0001`），整帧丢弃。目标还要满足两个条件：
+[observed] dwmcore treats the lack of a display target as "occluded" (`0x087A0001`) and drops the whole frame. The target must
+also meet two conditions:
 
-- 目标上要设置**显示器列表**（目标方法 +0x28；显示器对象来自设备方法 +0x1A8 和 +0x1B0）。只设置标志不够。
-- `NtUserDisplayConfigGetDeviceInfo` 类型 -2/-11 的 0x7EC 处标志必须有位 1 和位 2（主显示器）；否则返回 `0x8898009D`。
+- A **list of monitors** must be set on the target (target method +0x28; the monitor objects come from device methods +0x1A8 and +0x1B0).
+  Setting only the flags is not enough.
+- The flags at 0x7EC of `NtUserDisplayConfigGetDeviceInfo` types -2/-11 must have bit 1 and bit 2 (primary monitor); otherwise it
+  returns `0x8898009D`.
 
-## 3. WARP 与它的内核一半（15254）
+## 3. WARP and its kernel half (15254)
 
-【观察】d3d10warp.dll 的对端是 BasicRender.sys，微软公开了它的符号，协议可以完整读出。它与 PocketNT 支持的 26100 版不同。
+[observed] The counterpart of d3d10warp.dll is BasicRender.sys. Microsoft has published its symbols, so the protocol can be read
+completely. It differs from the 26100 version, which PocketNT supports.
 
-Escape（类型 0），第一个 u32 是编号：
+Escape (type 0), the first u32 is the number:
 
-| 编号 | 大小 | 作用 | 我们的回答 |
+| Number | Size | Purpose | Our answer |
 |---|---|---|---|
-| 0 | 0x38 | 设备开始：设备指针、4 KB 状态页 | +0x1C = 1，+0x20 = 0 |
-| 1 | 0x10 | 询问放在哪个节点 | 节点 0，引擎 1 |
-| 3 | 8 | 协议版本 | 2 |
-| 4–7 | | 虚拟寻址模式 | 不支持；适配器私有数据 +8 位 0 为 0 时 WARP 不使用 |
+| 0 | 0x38 | Device start: device pointer, 4 KB status page | +0x1C = 1, +0x20 = 0 |
+| 1 | 0x10 | Asks on which node to put it | node 0, engine 1 |
+| 3 | 8 | Protocol version | 2 |
+| 4-7 | | Virtual addressing mode | not supported; WARP does not use it when bit 0 at +8 of the adapter's private data is 0 |
 
-命令 `SYNC {0x18, 开始事件, 完成事件}`，回答为原处的 `SYAK`：
+Command `SYNC {0x18, start event, completion event}`; the answer is `SYAK` in the same place:
 
-- **开始事件**：轮到这些命令时由内核置位，WARP 的线程等它（`AcquireSharedSurfaceAccess`）。
-- **完成事件**：WARP 画完时置位，内核在此之前不继续该上下文（`WaitForUMD`，每次呈现前都用）。
+- **Start event**: set by the kernel when it is the turn of these commands; WARP's thread waits for it
+  (`AcquireSharedSurfaceAccess`).
+- **Completion event**: set by WARP when it has finished drawing; until then the kernel does not continue this context
+  (`WaitForUMD`, used before every present).
 
-实现：每个上下文一个有序队列，一个宿主线程等所有完成事件，相当于 BasicRender 的工作线程。
-“置位后立即复位”也算完成（按 `releases()` 计数）。
+Implementation: one ordered queue per context, and one host thread that waits for all completion events, the equivalent of
+BasicRender's worker thread. "Set and reset immediately afterwards" also counts as completion (counted by `releases()`).
 
-围栏：类型 3 的值直接写在结构里，类型 5（受监视）才是指向数组的指针。
+Fences: for type 3 the value is written directly in the structure; only type 5 (monitored) has a pointer to an array.
 
-## 4. 显示时钟
+## 4. The display clock
 
-刷新按性能计数器计算，每秒 60 次，第 n 次在 `n * 10^7 / 60`。dwmcore 用 `SetSyncRefreshCountWaitTarget` 说明等哪一次刷新，
-时钟线程只在那一刻醒来，所以空闲时没有定时唤醒。一次翻转从下一次刷新起才算“已显示”，统计按此回答。
+Refreshes are calculated from the performance counter, 60 per second, the n-th one at `n * 10^7 / 60`. dwmcore says with
+`SetSyncRefreshCountWaitTarget` which refresh it waits for, and the clock thread wakes up only at that moment, so there are no
+timed wake-ups when idle. A flip counts as "displayed" only from the next refresh on, and the statistics are answered accordingly.
 
-## 5. 驱动代码（win32kbase.sys）
+## 5. The driver code (win32kbase.sys)
 
-- 只调用其中的 DirectComposition 部分。初始化：`DCompositionSessionInitialize(1)`，令牌管理器（0x167328），SFM 令牌事件（0x5A648）。
-- 地址只对时间戳 `0xE71B774D` 的文件有效，加载时检查；不符则没有 DirectComposition。
-- dxgkrnl 函数表 0x167C40–0x168400 填满“调用即停止并报出名字”的占位；已实现 0x167DB8（呈现历史，回答 0 条）和 0x167EB8（呈现队列事件）。
-- 没有实现的导入同样停止并报名字，不会静默返回。
+- Only its DirectComposition part is called. Initialisation: `DCompositionSessionInitialize(1)`, the token manager (0x167328), the
+  SFM token event (0x5A648).
+- The addresses are valid only for the file with the timestamp `0xE71B774D`, which is checked on loading; if it does not match,
+  there is no DirectComposition.
+- The dxgkrnl function table 0x167C40-0x168400 is filled with placeholders that "stop when called and report the name"; 0x167DB8
+  (present history, answers 0 entries) and 0x167EB8 (present queue event) are implemented.
+- Imports that are not implemented also stop and report their name; they never return silently.
 
-**对微软代码的内存补丁：无。**
+**Memory patches to Microsoft's code: none.**
 
-| 模块 | 位置 | 原字节 | 原因 |
+| Module | Location | Original bytes | Reason |
 |---|---|---|---|
-| – | – | – | 目前没有 |
+| - | - | - | none at present |
 
-（函数表和令牌管理器是驱动自己的数据，在真机上由 dxgkrnl 和 `InitializeGre` 填写，不算补丁。）
+(The function table and the token manager are the driver's own data, which on a real phone are filled in by dxgkrnl and
+`InitializeGre`; they do not count as patches.)
 
-## 6. 产品需要的改动
+## 6. Changes the product needs
 
-1. 产品必须保留 `Windows\System32\win32kbase.sys`（core 已保留）。文件缺少或时间戳不同时，内核在日志中写明
-   `[dcomp] NO DIRECTCOMPOSITION: …`，说明是哪个文件、哪个时间戳。
-2. core 还需要 HWRPanel.dll（已加回），以及至少一个打开的键盘（第 11 节第 5 项，镜像数据）。
-3. 在 App 中检查共享内存（memfd）的可执行映射。
-4. 服务的触发器：起初镜像去掉了全部 `TriggerInfo`，oobe 因此停在黑屏（第 12.4 节）。现在保留 RPC 接口的触发器（`01-image.md` 第 7 节）。
+1. The product must keep `Windows\System32\win32kbase.sys` (core already keeps it). When the file is missing or its timestamp is
+   different, the kernel writes `[dcomp] NO DIRECTCOMPOSITION: …` in the log and says which file and which timestamp.
+2. core also needs HWRPanel.dll (added back) and at least one keyboard that is turned on (section 11, item 5, image data).
+3. Check executable mappings of shared memory (memfd) inside the app.
+4. Service triggers: at first the image had all `TriggerInfo` removed, and oobe therefore stopped at a black screen (section
+   12.4). Now the triggers for RPC interfaces are kept (`01-image.md` section 7).
 
-## 7. 对其他部分有影响的发现
+## 7. Findings that affect other parts
 
-- 【观察】ALPC：端口可等待（属性位 0x40000）且不是 LPC 模式，或绑定了完成端口时，空队列上的接收立即返回
-  `STATUS_UNSUCCESSFUL`，与超时无关（ntoskrnl 0x4210A4–0x421220）。CoreMessaging 依赖这一点，否则 dwm 的渲染线程挂起。
-- 【观察】等待必须记住对象的置位次数：先置位再复位的事件也要放行已在等待的线程。
-- 【观察】`0x8898008D` 在日志里大量出现，但它是 dwmcore 一个结果变量的初始值，正常帧也有，本身不是错误。
+- [observed] ALPC: when a port is waitable (attribute bit 0x40000) and not in LPC mode, or is bound to a completion port, a
+  receive on an empty queue returns `STATUS_UNSUCCESSFUL` at once, whatever the timeout (ntoskrnl 0x4210A4-0x421220).
+  CoreMessaging relies on this; without it dwm's render thread hangs.
+- [observed] A wait must remember how often the object has been set: an event that is set and then reset must also release the
+  threads already waiting.
+- [observed] `0x8898008D` appears in the log in great numbers, but it is the initial value of a result variable in dwmcore; normal
+  frames have it too, and it is not an error in itself.
 
-## 8. 未完成
+## 8. Not finished
 
-| 项 | 状态 |
+| Item | State |
 |---|---|
-| 合成表面的呈现 | 已实现，见第 12 节 |
-| 跨进程共享的 D3D 资源 | 已实现纹理和围栏，经 NT 句柄或全局句柄（第 13.8 节）。键控互斥体，以及纹理、互斥体、围栏共用一个 NT 句柄，见第 13.14 节 |
-| 输入槽查找窗口 | 驱动自己的句柄表是空的（第 12.3 节），种类 3 的输入槽因此不带窗口。触摸由 `win32k/` 分发，目前没有看到影响 |
-| dxgk Escape 类型 1034（40 字节） | dwm 调用，未知，拒绝 |
-| dxgk Escape 类型 1032（头戴显示器） | 已实现：0 个 |
-| `NtGdiDdDDIGetDisplayModeList` | 已实现：面板唯一的模式（屏幕大小，A8R8G8B8，60 Hz，逐行）；结构按公开文档，未与 15254 的 dxgkrnl 核对 |
-| `NtGdiDdDDIQueryProcessOfferInfo`、`TrimProcessCommitment` | 已实现，回答 0 字节（`OfferAllocations` 没有实现，所以没有提供出去的内存）。结构从调用方 PsmServiceExtHost.dll 的反汇编读出 |
-| `NtGdiDdDDIGetYieldPercentage` | 已实现：有效设备回答 0 %（结构布局 `{hDevice, 百分比@4}` 凭记忆，未核对，也没有测试调用过） |
-| `NtMapCMFModule` | 未实现，目前无影响 |
-| `NtHWCursorUpdatePointer` | 已接受并丢弃（手机没有指针） |
-| 其他屏幕尺寸 | UIX 只有 1440x2560 的资源（见第 11 节）；App 总是给内核 1440x2560，自己缩放 |
-| SELinux、App 内运行 | M4、配额、`torn` 和 oobe 只在测试 VM 的 shell 用户下验证过 |
+| Presenting composition surfaces | Implemented, see section 12 |
+| D3D resources shared between processes | Textures and fences are implemented, through NT handles or global handles (section 13.8). For keyed mutexes, and a texture, a mutex and a fence sharing one NT handle, see section 13.14 |
+| Input sinks looking up a window | The driver's own handle table is empty (section 12.3), so input sinks of kind 3 have no window. Touch is dispatched by `win32k/`; no effect seen so far |
+| dxgk Escape type 1034 (40 bytes) | Called by dwm, unknown, refused |
+| dxgk Escape type 1032 (head-mounted displays) | Implemented: 0 of them |
+| `NtGdiDdDDIGetDisplayModeList` | Implemented: the panel's only mode (screen size, A8R8G8B8, 60 Hz, progressive); the structure follows the public documentation and was not checked against dxgkrnl of 15254 |
+| `NtGdiDdDDIQueryProcessOfferInfo`, `TrimProcessCommitment` | Implemented, answer 0 bytes (`OfferAllocations` is not implemented, so no memory has been offered). The structures were read from the disassembly of the caller, PsmServiceExtHost.dll |
+| `NtGdiDdDDIGetYieldPercentage` | Implemented: a valid device gets the answer 0% (the structure layout `{hDevice, percentage@4}` is from memory, not checked, and no call was tested either) |
+| `NtMapCMFModule` | Not implemented, no effect at present |
+| `NtHWCursorUpdatePointer` | Accepted and discarded (a phone has no pointer) |
+| Other screen sizes | UIX has resources only for 1440x2560 (see section 11); the app always gives the kernel 1440x2560 and scales by itself |
+| SELinux, running inside the app | M4, quotas, `torn` and oobe have been verified only as the shell user of the test virtual machine |
 
-## 9. 测试和调试选项
+## 9. Tests and debug options
 
-回归（`kernel/tests/run.sh`）中的图形测试：`dwm`（M3）、`m4`、`quota`、`torn`（图形进程死亡，第 10.4 节），后三个在
-`kernel/tests/gfx/test.sh`。本文的测量（反复启动应用、量帧率和 CPU、随机杀死会话、逐点比较画面）用一次性的脚本做，没有放进仓库。
+Graphics tests among the regression tests (`kernel/tests/run.sh`): `dwm` (M3), `m4`, `quota`, `torn` (death of a graphics process,
+section 10.4); the last three are in `kernel/tests/gfx/test.sh`. The measurements in this note (starting apps repeatedly,
+measuring frame rates and CPU, killing sessions at random, comparing pictures point by point) were made with one-off scripts that
+are not in the repository.
 
-调试选项（只影响测试）：`POCKETNT_FLIPSTATS=1` 每 2 秒记录帧数和 CPU；`POCKETNT_POOLSTATS=1` 每 2 秒记录各进程的池用量；
-`POCKETNT_DIE_IN=服务名:N` 让第 N 次调用该服务的进程用 SIGKILL 杀死自己（驱动在这次调用中分配内存时在驱动里、持有驱动的锁，
-否则在驱动返回时）。
+Debug options (they affect only tests): `POCKETNT_FLIPSTATS=1` logs the number of frames and the CPU every 2 seconds;
+`POCKETNT_POOLSTATS=1` logs the pool use of every process every 2 seconds; `POCKETNT_DIE_IN=service:N` makes the process that
+calls this service for the N-th time kill itself with SIGKILL (inside the driver, holding the driver's locks, if the driver
+allocates memory during this call; otherwise when the driver returns).
 
-## 10. M4 与之后
+## 10. M4 and after
 
-### 10.1 M4：第二个进程的视觉对象
+### 10.1 M4: a visual of a second process
 
-【观察】`m4` 测试（`kernel/tests/gfx/test.sh`）两次通过。dwm.exe（带测试用的 `m4host.dll`）启动 `C:\t\m4client.exe`；客户端用 dcomp.dll
-创建设备、一个 400x300 的蓝色视觉对象和它的共享句柄，通过管道把句柄交给 dwm；dwm 复制句柄，打开为视觉对象，放到根下面。
-六秒后客户端把它从 (200,300) 移到 (800,1800)。两张截图里蓝色像素恰好是这个矩形，其余是 dwm 自己的画面，结束时两个进程都在。
+[observed] The `m4` test (`kernel/tests/gfx/test.sh`) passed twice. dwm.exe (with the test's `m4host.dll`) starts
+`C:\t\m4client.exe`; the client uses dcomp.dll to create a device, a blue visual of 400x300 and a shared handle for it, and passes
+the handle to dwm through a pipe; dwm duplicates the handle, opens it as a visual and puts it below the root. Six seconds later
+the client moves it from (200,300) to (800,1800). In both screenshots the blue pixels are exactly this rectangle, the rest is
+dwm's own picture, and both processes are still there at the end.
 
-【观察】15254 的 `D3DKMT_PRESENT` 在 +0x5A0 有脏区域的指针（这时 +0x40 的子矩形覆盖整个画面）。`scanout.cpp` 只把这些矩形
-复制到帧缓冲并通知宿主。
+[observed] `D3DKMT_PRESENT` of 15254 has a pointer to the dirty regions at +0x5A0 (the sub-rectangle at +0x40 then covers the
+whole picture). `scanout.cpp` copies only these rectangles to the framebuffer and notifies the host.
 
-### 10.2 WARP 的开销（1440x2560）
+### 10.2 The cost of WARP (1440x2560)
 
-【观察】测试 VM 有 6 个核，宿主是 Apple M4；m4client 每帧改变一些内容：
+[observed] The test virtual machine has 6 cores, its host is an Apple M4; m4client changes something in every frame:
 
-| 情况 | 帧率 | dwm 每帧 CPU | 其他 |
+| Case | Frame rate | dwm's CPU per frame | Other |
 |---|---|---|---|
-| 小的变化（一个矩形） | 60 | 0.6–1.5 ms | |
-| 全屏变化 | 60（翻转之间最长 18–22 ms） | 16–24 ms，即一个核的 98–143 % | 复制到帧缓冲 0.7–1.05 ms |
+| Small change (one rectangle) | 60 | 0.6-1.5 ms | |
+| Change of the full screen | 60 (at most 18-22 ms between flips) | 16-24 ms, that is 98-143% of one core | copying to the framebuffer 0.7-1.05 ms |
 
-【推断】启动和调试够用。全屏变化时一帧的 CPU 已接近 16.7 ms 的帧间隔，而手机的核比 M4 慢，所以手机上流畅的全屏动画需要 GPU
-（Vulkan 驱动）。
+[inferred] This is enough for booting and debugging. When the full screen changes, the CPU time of one frame is already close to
+the frame interval of 16.7 ms, and a phone's cores are slower than an M4, so smooth full-screen animations on a phone need the GPU
+(a Vulkan driver).
 
-### 10.3 每进程配额
+### 10.3 Quotas per process
 
-实现（`dcomp/memory.cpp`、`dcomp/state.hpp`）：
+Implementation (`dcomp/memory.cpp`, `dcomp/state.hpp`):
 
-- 池的每个块头记录 `{magic, tag, size, account, prev, next}`，按进程记账（`Account`，含按标签的统计）。
-- 一个进程的池用量超过 64 MB 时 `pool_alloc` 返回空（窗口管理器除外）。
-- 超过 32 MB 时，`CommitChannel` 和 `ProcessChannelBatchBuffer` 要等待：上一次提交没有用新的内存，或窗口管理器在那之后开始了
-  新的一帧，就放行；否则等到新的一帧。只有没有窗口管理器时才返回 `STATUS_QUOTA_EXCEEDED`。
+- The header of every pool block records `{magic, tag, size, account, prev, next}`, and accounts are kept per process (`Account`,
+  with statistics per tag).
+- When a process uses more than 64 MB of pool, `pool_alloc` returns null (except for the window manager).
+- Above 32 MB, `CommitChannel` and `ProcessChannelBatchBuffer` have to wait: they are let through if the previous commit used no
+  new memory, or if the window manager has begun a new frame since then; otherwise they wait for a new frame.
+  `STATUS_QUOTA_EXCEEDED` is returned only when there is no window manager.
 
-【观察】两个失败的早期版本：
+[observed] Two earlier versions that failed:
 
-1. 等 1 秒后返回 `STATUS_QUOTA_EXCEEDED`：dcomp.dll 把它当作致命错误，应用以 0xC0000602 结束。所以只要有窗口管理器就只等待。
-2. 超限后每次提交都等：永远停住，因为驱动从不把批处理的内存（标签 `DCba`，0x90 字节）还给池，而是留着重用。所以只阻止增长。
+1. Returning `STATUS_QUOTA_EXCEEDED` after waiting for 1 second: dcomp.dll treats it as a fatal error, and the app ends with
+   0xC0000602. So as long as there is a window manager, we only wait.
+2. Waiting at every commit once over the limit: it stops for ever, because the driver never gives the memory of batches (tag
+   `DCba`, 0x90 bytes) back to the pool but keeps it for reuse. So only growth is held back.
 
-【观察】测试 `quota`：dwm.exe 被 SIGSTOP 12 秒，客户端不等待地提交，用量到 32 MB 后等待了 7.3 秒；dwm 继续后，提交恢复全速
-（约每 2 秒 65,000 次），没有失败，两个进程都在。
+[observed] The `quota` test: dwm.exe is stopped with SIGSTOP for 12 seconds while the client commits without waiting; after its
+use had reached 32 MB, it waited for 7.3 seconds; once dwm continued, the commits returned to full speed (about 65,000 every 2
+seconds), nothing failed, and both processes were still there.
 
-### 10.4 图形进程死亡（DESIGN 3.7a）
+### 10.4 Death of a graphics process (DESIGN 3.7a)
 
-早先的做法（只重启图形会话、重新加载驱动）已经去掉。现在与真机一致：会话以“需要重新开机”结束（协议的 `x` 行，退出码 4），
-App 重新启动 Windows，内核不重建 dwm。结束之前日志里有一行 `WINDOWS HAS TO START AGAIN: 原因`。三种情况：
+The earlier approach (restarting only the graphics session and reloading the driver) has been removed. It now behaves like a real
+phone: the session ends with "has to boot again" (the protocol's `x` line, exit code 4), and the app starts Windows again; the
+kernel does not rebuild dwm. Before the end there is a line `WINDOWS HAS TO START AGAIN: reason` in the log. Three cases:
 
-| 情况 | 判断 |
+| Case | How it is decided |
 |---|---|
-| 进程在驱动里被杀死 | 它有线程登记在驱动中，并且持锁，或不是在单纯等待。驱动在会话内存里的状态可能只改了一半，无法知道是哪一部分 |
-| 进程在驱动里出错而自己结束 | 持有驱动的锁时同上。没有锁时只有这个进程结束 |
-| dwm.exe 以任何方式结束 | 除非整个会话正在结束（0x40010004） |
+| A process is killed inside the driver | It has a thread registered as being in the driver, and that thread holds a lock or is not in a pure wait. The driver's state in session memory may be only half changed, and there is no way to know which part |
+| A process makes an error inside the driver and ends itself | The same as above if it holds a lock of the driver. Without a lock only this process ends |
+| dwm.exe ends in any way | Unless the whole session is ending (0x40010004) |
 
-【观察】为什么 dwm 结束就够了：在正常运行的开机中只杀死 dwm.exe，之后 40 秒内没有任何程序重新启动它，sihost 等
-照常运行；LaunchApplicationSvc 的进程只是得知子进程退出。没有 dwm 就没有画面。
-【观察】测试 `torn`：客户端在 `CommitChannel` 中死、dwm 在 `ProcessChannelBatchBuffer` 中持锁死、dwm 在调用之外被杀，
-三种都以退出码 4 和一行原因结束，没有进程留下，下一次启动画面正确。
-【观察】修正过两个错误：原因行曾随机写成别的线程的系统调用；进程在驱动里出错时，退出代码又在同一线程上请驱动清理，
-等待自己持有的锁，永远不结束。
+[observed] Why the end of dwm is enough: when only dwm.exe was killed in a boot that was running normally, no program started it
+again in the 40 seconds that followed, and sihost and the others went on as usual; the process of LaunchApplicationSvc merely
+learned that its child process had exited. Without dwm there is no picture.
+[observed] The `torn` test: the client dies in `CommitChannel`, dwm dies in `ProcessChannelBatchBuffer` while holding a lock, dwm
+is killed outside of any call; all three end with exit code 4 and one line with the reason, no process is left behind, and the
+picture of the next start is right.
+[observed] Two errors were corrected: the line with the reason sometimes named another thread's system call; and when a process
+made an error inside the driver, the code that ends the process asked the driver, again on the same thread, to clean up, waited
+for a lock that this thread itself was holding, and never finished.
 
-## 11. 真正的 MobileUI（通往 M6）
+## 11. The real MobileUI (towards M6)
 
-【观察】正常开机时 LaunchAppSvc 用镜像的 API 集启动 dwm.exe，加载 MobileUI.dll，按顺序停在：
+[observed] In a normal boot LaunchAppSvc starts dwm.exe with the image's API set, it loads MobileUI.dll, and it stopped at these
+points, in this order:
 
-| # | 现象 | 原因 | 处理 |
+| # | Symptom | Cause | What was done |
 |---|---|---|---|
-| 1 | dwm 以 0x88980003 退出 | 我们的 `NtUserRegisterSessionPort` 只允许 System 账户。win32kbase 0x71320/0x71668：只有缺少 API 集 `ext-ms-win-mobilecore-boot-l1-1-0` 时才检查 Window Manager 组（S-1-5-90-0）；手机上任何调用者都可以，第一个得到这个角色 | 已改（`win32k/dwm.cpp`） |
-| 2 | UIX 0xE0554958 "Resource not found: res://HwrPanel!WritingPanel.uix" | core 中没有 HWRPanel.dll | 已加回 core |
-| 3 | MobileShellComponents 快速失败，mobiledisplaymanager.cpp:302 | 没有显示器 | 已实现（QueryDisplayConfig、DPI 信息、显示器，`win32k/panel.cpp`） |
-| 4 | 终端管理器 | 未实现 | 已实现（`nt/ttm.cpp`） |
-| 5 | fingerkb.dll+0x3062d4 写地址 0 | 没有打开的键盘，见下 | 镜像数据（见下） |
-| 6 | 快速失败 0xE0464645，HRESULT 0x80070002 | 推送通知平台起不来，见下 | 已实现注册表事务 |
-| 7 | 快速失败 0xE0464645，HRESULT 0x80070005 | 创建 Immersive Shell Broker 被拒绝，见下 | 新盘上没有再出现 |
+| 1 | dwm exits with 0x88980003 | Our `NtUserRegisterSessionPort` allowed only the System account. win32kbase 0x71320/0x71668: the Window Manager group (S-1-5-90-0) is checked only when the API set `ext-ms-win-mobilecore-boot-l1-1-0` is missing; on the phone any caller may do it, and the first one gets this role | Changed (`win32k/dwm.cpp`) |
+| 2 | UIX 0xE0554958 "Resource not found: res://HwrPanel!WritingPanel.uix" | core had no HWRPanel.dll | Added back to core |
+| 3 | MobileShellComponents fails fast, mobiledisplaymanager.cpp:302 | There was no monitor | Implemented (QueryDisplayConfig, DPI information, monitors, `win32k/panel.cpp`) |
+| 4 | Terminal manager | Not implemented | Implemented (`nt/ttm.cpp`) |
+| 5 | fingerkb.dll+0x3062d4 writes to address 0 | No keyboard is turned on, see below | Image data (see below) |
+| 6 | Fail fast 0xE0464645, HRESULT 0x80070002 | The push notification platform does not start, see below | Registry transactions implemented |
+| 7 | Fail fast 0xE0464645, HRESULT 0x80070005 | Creating the Immersive Shell Broker is refused, see below | Did not appear again on a new drive |
 
-【观察】屏幕为 1080x2400 时，UIX 即使有 HWRPanel.dll 也抛 0xE0554958；1440x2560 时继续。镜像只有 1440x2560 的资源。
+[observed] With a screen of 1080x2400 UIX throws 0xE0554958 even with HWRPanel.dll; with 1440x2560 it goes on. The image has
+resources only for 1440x2560.
 
-**5（FingerKB）**【观察】：`sub_305f60` 遍历“已打开的语言”列表 `{个数, id[]}`（id 低 16 位是语言，位 20–23 是序号），
-读 `HKLM\Software\Microsoft\Input\Locales\loc_%04x\InputMethods\%d` 的 Image、StackId、StackIndex、Label；结果为空时故意写地址 0
-（行号 299）。列表来自 `System\RemoteInputLocaleManager`（InputLocaleManager.dll）。镜像注册表里 162 个键盘的 `Enabled`
-全部为 0；`MCSF\Settings\TextInput/PreEnabledKeyboard` 指向的 `HKLM\Software\Microsoft\Input\BootRequest` 是空的。
-开机时先执行 `reg add HKLM\Software\Microsoft\Input\Locales\loc_0409\InputMethods\1 /v Enabled /t REG_DWORD /d 1`
-后，这个停止不再出现，dwm 走到第 6 项。`HKLM\Software\Microsoft\Input\BootRequest`
-中 `"en-US.1" = 1` 会让 InputLocaleManager 自己打开键盘，镜像里已有这个改动。
-【推断】真机上由厂商定制包或第一次开机（OOBE）打开至少一个键盘；产品镜像要做同样的事（这是数据，不是代码补丁）。
+**5 (FingerKB)** [observed]: `sub_305f60` goes through the list of "languages that are turned on", `{count, id[]}` (the low 16
+bits of an id are the language, bits 20-23 the index), and reads Image, StackId, StackIndex and Label of
+`HKLM\Software\Microsoft\Input\Locales\loc_%04x\InputMethods\%d`; when the result is empty it writes to address 0 on purpose (line
+number 299). The list comes from `System\RemoteInputLocaleManager` (InputLocaleManager.dll). `Enabled` of all 162 keyboards in the
+image's registry is 0; `HKLM\Software\Microsoft\Input\BootRequest`, to which `MCSF\Settings\TextInput/PreEnabledKeyboard` points,
+is empty. After running `reg add HKLM\Software\Microsoft\Input\Locales\loc_0409\InputMethods\1 /v Enabled /t REG_DWORD /d 1` first
+during boot, this stop no longer appears, and dwm gets as far as item 6. `"en-US.1" = 1` in
+`HKLM\Software\Microsoft\Input\BootRequest` makes InputLocaleManager turn the keyboard on by itself; the image already has this
+change.
+[inferred] On a real phone the manufacturer's customisation package or the first boot (OOBE) turns on at least one keyboard; the
+product's image has to do the same (this is data, not a code patch).
 
-**0xE0464645 是什么**【观察】：外壳的许多模块（uixmobile、ShellChrome、FingerKB、MobileUI、CoreMessaging 等 19 个）有同一个函数：
-参数是一个 HRESULT，内存不足一类走另一条路，其他的 `RaiseException(0xE0464645, 1, 1, {hr})`。它发生在 uixn 通过 `SpInvokeMethod`
-或 `SpGetPropertyValue` 调用的方法里，被 uixrender 的 `__except(FailFastExceptionFilter)` 变成快速失败。NtRaiseHardError 看到的
-0xF0464645 是同一个码加上 0x10000000（HARDERROR_OVERRIDE_ERRORMODE）。找原因的办法：在 `kernelbase.dll+112ee0`
-（RaiseException 内）设断点，`POCKETNT_BREAKDUMP=3,16` 显示 HRESULT 和调用者；在 `kernelbase.dll+112d9c`（OutputDebugStringW 内）
-设断点，`POCKETNT_BREAKDUMP=0,400` 显示 wil 的失败文字。
+**What 0xE0464645 is** [observed]: many modules of the shell (uixmobile, ShellChrome, FingerKB, MobileUI, CoreMessaging and
+others, 19 in all) contain the same function: its argument is an HRESULT, the out-of-memory kind takes another path, and all
+others do `RaiseException(0xE0464645, 1, 1, {hr})`. It happens in methods that uixn calls through `SpInvokeMethod` or
+`SpGetPropertyValue`, and uixrender's `__except(FailFastExceptionFilter)` turns it into a fail fast. The 0xF0464645 that
+NtRaiseHardError sees is the same code plus 0x10000000 (HARDERROR_OVERRIDE_ERRORMODE). How to find the cause: with a breakpoint at
+`kernelbase.dll+112ee0` (inside RaiseException), `POCKETNT_BREAKDUMP=3,16` shows the HRESULT and the caller; with a breakpoint at
+`kernelbase.dll+112d9c` (inside OutputDebugStringW), `POCKETNT_BREAKDUMP=0,400` shows wil's failure text.
 
-**6（0x80070002）**【观察】：ShellChrome `sub_1ce840` 调用 `CoCreateInstance(CLSID_NotificationController
-{31143611-AC65-4568-AE76-8A9DAD50EA88}, CLSCTX_ALL, INotificationController)`。服务端 NotificationController.dll 在
-`svchost -k UnistackSvcGroup` 中，它依赖的推送平台 wpncore.dll 启动失败：`mirroringaccount.cpp(128)` 抛出 80070002。
-wpncore `sub_18008e908` 先 `NtCreateRegistryTransaction`，再在事务中 `NtCreateKeyTransacted`
-`HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications\CurrentMirroringAccount`：新建（处置 1）时关闭并
-`NtRollbackRegistryTransaction`，键随之消失；已存在（处置 2）时读值 `CurrentMirroingAccountId`（原文如此），没有就抛出。
-我们的内核忽略事务，日志（`POCKETNT.JOURNAL`）留下了这个键，所以只有日志干净的第一次开机能过，之后每次都失败。
-从日志中删掉这个键后，这一项不再出现（`dwm` 走到第 7 项）。内核随后实现了注册表事务（提交前不进日志，回滚或关闭最后一个句柄时撤销；
-测试 `transaction`）。旧内核用过的盘仍留着这个键，要删一次或换盘。
+**6 (0x80070002)** [observed]: ShellChrome `sub_1ce840` calls
+`CoCreateInstance(CLSID_NotificationController {31143611-AC65-4568-AE76-8A9DAD50EA88}, CLSCTX_ALL, INotificationController)`. The
+server, NotificationController.dll, is in `svchost -k UnistackSvcGroup`, and the push platform it depends on, wpncore.dll, fails
+to start: `mirroringaccount.cpp(128)` throws 80070002. wpncore `sub_18008e908` first calls `NtCreateRegistryTransaction`, then, in
+the transaction, `NtCreateKeyTransacted` for
+`HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications\CurrentMirroringAccount`: if the key is new (disposition 1), it
+closes it and calls `NtRollbackRegistryTransaction`, and the key disappears with that; if it exists already (disposition 2), it
+reads the value `CurrentMirroingAccountId` (sic) and throws if there is none. Our kernel ignored the transaction and the journal
+(`POCKETNT.JOURNAL`) kept this key, so only the first boot, with a clean journal, got through, and every one after it failed.
+After this key had been deleted from the journal, this item no longer appeared (`dwm` got as far as item 7). The kernel has since
+implemented registry transactions (nothing enters the journal before the commit; undone on rollback or when the last handle is
+closed; test `transaction`). A drive that was used with the old kernel still has this key: delete it once, or use another drive.
 
-**目前**【观察】：实现注册表事务、换成新的镜像（含 HWRPanel.dll 和 BootRequest）之后，正常开机时 dwm.exe 整个开机期间都在，
-真正的 MobileUI 画出开机画面（黑底、Windows 标志、“Not For Resale”）。外壳随后启动了
-第一个应用 `\PROGRAMS\OOBE\oobe.exe`。oobe.exe 每秒多次发 dxgk Escape 类型 1032（76 字节）：这是 dxgi 的 `SAdapterDesc`
-在描述适配器时发的（hAdapter 为 0），布局 `{适配器 LUID, 个数@8, id@0xC[16]}` 来自 dxgi 的代码；【推断】按记忆中 d3dkmthk 的
-编号它是 WIN32K_HMD_ENUM（头戴显示器），1034 是 WIN32K_LPMDISPLAY_CONTROL。现在 1032 回答 0 个。oobe 渲染线程的栈说明真正的循环是
-UIXRender `Device::OnRender → InitializeDx → GetFirstMatchingMode → CDXGIOutput::GetDisplayModeList`，因为
-`NtGdiDdDDIGetDisplayModeList` 被拒绝，dxgi 抛出 C++ 异常，下一帧重来（新 D3D11 设备、描述适配器，于是有 1032）。
-【观察】静态分析：GetFirstMatchingMode 用 `DXGI_ENUM_MODES_SCALING` 先找 B8G8R8A8_UNORM（87），没有就找 R8G8B8A8_UNORM（28）。
-现在内核回答面板唯一的模式。
+**At present** [observed]: with registry transactions implemented and a new image (with HWRPanel.dll and BootRequest), dwm.exe is
+there throughout a normal boot, and the real MobileUI draws the boot picture (black background, Windows logo, "Not For Resale").
+The shell then started the first app, `\PROGRAMS\OOBE\oobe.exe`. oobe.exe sends dxgk Escape type 1032 (76 bytes) many times per
+second: dxgi's `SAdapterDesc` sends it when it describes an adapter (hAdapter is 0), and the layout
+`{adapter LUID, count@8, id@0xC[16]}` comes from dxgi's code; [inferred] by the numbers in d3dkmthk, as remembered, it is
+WIN32K_HMD_ENUM (head-mounted displays), and 1034 is WIN32K_LPMDISPLAY_CONTROL. 1032 now gets the answer 0 of them. The stack of
+oobe's render thread shows that the real loop is UIXRender
+`Device::OnRender → InitializeDx → GetFirstMatchingMode → CDXGIOutput::GetDisplayModeList`: because `NtGdiDdDDIGetDisplayModeList`
+was refused, dxgi throws a C++ exception, and the next frame begins again (a new D3D11 device, describing the adapter, and hence
+1032). [observed] Static analysis: GetFirstMatchingMode uses `DXGI_ENUM_MODES_SCALING` and looks for B8G8R8A8_UNORM (87) first,
+then, if there is none, for R8G8B8A8_UNORM (28). The kernel now answers with the panel's only mode.
 
-oobe 之后的停止和处理见第 12 节。
+For the stops after oobe and what was done about them see section 12.
 
-**7（0x80070005）**【观察】（在旧盘上；新盘上没有重现，记录在此备查）：ShellChrome 的剪贴板辅助（`clipboardlegacyhelper.cpp(12)`，`sub_1f0038`）调用
-`CoCreateInstance(Immersive Shell Broker {228826AF-02E1-4226-A9E0-99A855E455A6}, CLSCTX_LOCAL_SERVER, IImmersiveShellBroker)`，
-得到 E_ACCESSDENIED。服务端 ImmersiveShellServiceProvider.dll 在 sihost.exe 中，已经在回答别的调用。紧挨着之前 DcomLaunch
-记录了一次被拒绝的访问检查（要 0x20006，允许 0x20019）。AppID `{2FD08A73-…}` 是 RunAs Interactive User，带 Launch/Access 权限。
-【推断】COM 激活的权限检查（调用者 dwm 的令牌与 AppID 的安全描述符）在我们这里不通过；还没有确认是哪一方的检查。
+**7 (0x80070005)** [observed] (on an old drive; not reproduced on a new one, recorded here for reference): ShellChrome's clipboard
+helper (`clipboardlegacyhelper.cpp(12)`, `sub_1f0038`) calls
+`CoCreateInstance(Immersive Shell Broker {228826AF-02E1-4226-A9E0-99A855E455A6}, CLSCTX_LOCAL_SERVER, IImmersiveShellBroker)` and
+gets E_ACCESSDENIED. The server, ImmersiveShellServiceProvider.dll, is in sihost.exe and was already answering other calls.
+Immediately before, DcomLaunch logged an access check that was refused (wanted 0x20006, allowed 0x20019). The AppID `{2FD08A73-…}`
+is RunAs Interactive User, with Launch/Access permissions. [inferred] The permission check of COM activation (the token of the
+caller, dwm, against the security descriptor of the AppID) does not pass on our kernel; which side's check it is has not been
+confirmed yet.
 
-## 12. 应用的画面：从交换链到屏幕
+## 12. An app's picture: from the swap chain to the screen
 
-### 12.1 结果
+### 12.1 Results
 
-| 项 | 结果 |
+| Item | Result |
 |---|---|
-| 画面 | “Welcome” 和语言列表，开始后不到 22 秒。全新的盘三次开机都一样 |
-| 触摸 | 触摸 “Next”（1065,2271），进入 “Let's get going”（两次试，两次成功） |
-| 没有做的 | 走完 oobe：许可条款只能由用户自己接受，所以没有从这里走下去 |
-| 已知问题 | 第二页的 “home country or region” 框起初是空的，过一会儿才填上。许可页的正文已经显示（第 13.8 节） |
+| Picture | "Welcome" and the list of languages, less than 22 seconds after the start. The same in three boots of brand-new drives |
+| Touch | Touching "Next" (1065,2271) leads to "Let's get going" (tried twice, worked twice) |
+| Not done | Going through oobe to the end: only the user can accept the licence terms, so it was not continued from here |
+| Known problems | The "home country or region" box on the second page is empty at first and is filled only after a while. The text of the licence page is now shown (section 13.8) |
 
-【观察】开机标志的横条：早先一张截图里的标志比完整的多两处空行
-（1134–1241、1350–1403）：dwm 正在结束，WARP 的线程停在画到一半的地方，等待 500 毫秒后未画完的画面被复制到了屏幕。
-现在呈现会等到画完（`wait_until_finished`）。同一次开机连续三张图（约 1 秒一张）以及另一次开机的标志都是完整的。
+[observed] The stripes in the boot logo: in an earlier screenshot the logo had two more gaps of empty rows than the complete one
+(1134-1241, 1350-1403): dwm was ending, WARP's threads had stopped in the middle of drawing, and after a wait of 500 milliseconds
+the unfinished picture was copied to the screen. Presenting now waits until the drawing is finished (`wait_until_finished`). The
+logo is complete in three consecutive pictures of the same boot (about 1 second apart) and in another boot.
 
-### 12.2 一帧怎样走（15254，来自 dxgkrnl.sys 与 win32kbase.sys 的反汇编）【观察】
+### 12.2 The way of one frame (15254, from the disassembly of dxgkrnl.sys and win32kbase.sys) [observed]
 
-1. 应用的 dxgi 建 3 个可共享的纹理（分配标志低两位都为 1）和一个共享围栏，`ShareObjects` 得到 NT 句柄，再用
-   `NtBindCompositionSurface` 绑定。参数：+0x10 属性（0x78 字节），+0x88 绑定 {+8 信号量句柄，+0x10 共享围栏句柄，+0x18 种类，
-   +0x1C 个数，+0x20 起每个缓冲 0x18 字节，首项是共享纹理句柄}。
-2. `IDCompositionDevice::CreateTargetForHwnd` 调用 `NtUserCreateDCompositionHwndTarget`。手机上只有应用自己的导航窗口可以，
-   结果是该窗口系统视觉对象的句柄（win32kmin 0x12560）。没有它时 oobe 每一帧都重建一切，不断循环。
-3. 应用呈现（`D3DKMT_PRESENT`，令牌在 +0x168）：等待信号量 → win32kbase 的回调（RVA 0xB0B8）找到表面、在 dwm 中打开它的句柄并
-   写入令牌 → 令牌排在上下文已有的 GPU 工作之后 → 设置队列事件。
-4. dwm 的令牌线程用 `GetPresentHistory` 取走令牌，在自己的上下文上等待应用的围栏（表项 0x168318），画完后发信号、释放信号量。
-   这个等待的参数 +0x10 是联合：监视型围栏是指向值的指针，其他围栏直接是值。这里是后者。
+1. The app's dxgi creates 3 shareable textures (the low two bits of the allocation flags are both 1) and a shared fence, gets NT
+   handles from `ShareObjects`, and binds them with `NtBindCompositionSurface`. Arguments: +0x10 attributes (0x78 bytes), +0x88
+   binding {+8 semaphore handle, +0x10 shared fence handle, +0x18 kind, +0x1C count, from +0x20 on 0x18 bytes per buffer, the
+   first item being the shared texture handle}.
+2. `IDCompositionDevice::CreateTargetForHwnd` calls `NtUserCreateDCompositionHwndTarget`. On the phone only the app's own
+   navigation window is allowed, and the result is a handle to the system visual of that window (win32kmin 0x12560). Without it
+   oobe rebuilt everything in every frame, in an endless loop.
+3. The app presents (`D3DKMT_PRESENT`, the token is at +0x168): wait for the semaphore → win32kbase's callback (RVA 0xB0B8) finds
+   the surface, opens its handle in dwm and writes the token → the token is queued behind the GPU work the context already has →
+   set the queue event.
+4. dwm's token thread takes the token with `GetPresentHistory`, waits for the app's fence on its own context (table entry
+   0x168318), and after drawing signals and releases the semaphore. +0x10 in the arguments of this wait is a union: for a
+   monitored fence it is a pointer to the value, for other fences the value itself. Here it is the latter.
 
-dxgkrnl 填给 win32kbase 的表（基址 0x167C20）中与此有关的项：0x167DB8 GetPresentHistory，0x167EB8 队列事件，0x1680C8 立即发信号，
-**0x1680D0 共享纹理的对象类型，0x1680D8 共享围栏的对象类型**，0x168310、0x168318 由 GPU 发信号和等待。
-（以前写的“0x1680D8 是共享资源类型”是错的。）
+The entries that matter here in the table that dxgkrnl fills in for win32kbase (base address 0x167C20): 0x167DB8
+GetPresentHistory, 0x167EB8 the queue event, 0x1680C8 signal immediately, **0x1680D0 the object type of shared textures, 0x1680D8
+the object type of shared fences**, 0x168310 and 0x168318 signal and wait by the GPU. (The earlier statement "0x1680D8 is the type
+of shared resources" was wrong.)
 
-令牌：{模型，大小，绑定 id@8，内容@0x10}。模型 2（交换链）：围栏值@0x10，逻辑表面@0x18，标志@0x3C，表面句柄@0x40，LUID@0x48，
-脏矩形个数@0x334、矩形@0x338。
+Token: {model, size, binding id@8, contents@0x10}. Model 2 (swap chain): fence value@0x10, logical surface@0x18, flags@0x3C,
+surface handle@0x40, LUID@0x48, number of dirty rectangles@0x334, rectangles@0x338.
 
-### 12.3 我们这边（`dcomp/`、`win32k/dxgk_share.cpp`）
+### 12.3 Our side (`dcomp/`, `win32k/dxgk_share.cpp`)
 
-- 共享纹理和围栏的内存在会话内存中，句柄指向会话对象，所以 dwm 不用复制就能读。
-- 开会话时补上 win32kmin.sys 会做、而我们漏掉的事：`CInputManager::CreateSessionGlobal`（win32kmin 0x11A80）。没有它，输入槽中
-  没有用到的项为空，dwm 在 win32kbase+0x1CAC0 出错。
-- 驱动自己的窗口句柄表是一张只有一个空项的表。以前没有表，dwm 在 +0xC2C58 出错。找不到窗口对驱动不是错误。
-- `dcomp/answers.inc`（由 `kernel/tools/phone_answers.py` 从两个系统文件生成）：win32kbase 有 531 个导入函数在手机的
-  win32kmin.sys 里只有“返回一个常数”，现在给出同样的常数。其余没有写的函数仍然停止并说明名字。
+- The memory of shared textures and fences is in session memory, and the handles point to session objects, so dwm can read them
+  without copying.
+- When a session is opened we now also do what win32kmin.sys does and we had missed: `CInputManager::CreateSessionGlobal`
+  (win32kmin 0x11A80). Without it the unused entries in the input sink are empty, and dwm fails at win32kbase+0x1CAC0.
+- The driver's own table of window handles is a table with a single empty entry. Before, there was no table, and dwm failed at +0xC2C58.
+  Not finding a window is no error to the driver.
+- `dcomp/answers.inc` (generated by `kernel/tools/phone_answers.py` from two system files): 531 functions that win32kbase imports
+  do nothing but "return a constant" in the phone's win32kmin.sys, and we now return the same constants. The other functions that
+  have not been written still stop and say their name.
 
-### 12.4 触发器：黑屏的原因
+### 12.4 Triggers: the cause of the black screen
 
-【观察】加了上面这些之后，屏幕只有状态栏和导航栏。oobe 的主线程停在 oobeeng.dll → `AntiTheftIsDeviceCapable` → RPC 端点查询。
-AntiTheftSvc 是按需启动的服务，靠 RPC 接口触发器（D837700E-…）启动，而镜像工具当时的规则去掉了所有触发器，理由是“设备、网络或策略”。
-从各包 manifest 统计：有触发器的 75 个服务中，40 个有 RPC 接口触发器，37 个有自定义系统状态（WNF）触发器，都不属于这个理由。
-【观察】加回这一个触发器，并用带 `nt/trace.cpp`（事件跟踪会话，触发器靠它送达）的内核，AntiTheftSvc 在 oobe 启动后
-随即启动，oobe 继续。
-WNF 触发器在我们的内核上是否有效、缺了它们有什么影响，没有试过。
+[observed] With all of the above added, the screen had only the status bar and the navigation bar. oobe's main thread had stopped
+in oobeeng.dll → `AntiTheftIsDeviceCapable` → an RPC endpoint lookup. AntiTheftSvc is a service that is started on demand by an
+RPC interface trigger (D837700E-...), and the rule of the image tool at that time removed all triggers, the reason given being
+"device, network or policy". Counted from the manifests of the packages: of the 75 services with triggers, 40 have an RPC
+interface trigger and 37 a custom system state (WNF) trigger, and that reason applies to neither.
+[observed] With this one trigger added back, and a kernel with `nt/trace.cpp` (event tracing sessions, by which triggers are
+delivered), AntiTheftSvc started right after oobe did, and oobe went on. Whether WNF triggers work on our kernel, and what it
+means that they are missing, has not been tried.
 
-## 13. Start 与应用（调试盘）
+## 13. Start and the apps (debug drives)
 
-**本节除第 13.8 节外全部在调试盘上得到。** 有两种调试盘：把 oobe 标为完成的，和从许可页之后继续 oobe 的（第 13.9 节）。
-许可条款只能由用户自己接受，所以测试没有从许可页一路走到 Start。
-“图”表示在截图里看到，“日志”表示在内核日志里看到。截图没有放进仓库。
+**Everything in this section except section 13.8 was obtained on debug drives.** There are two kinds of debug drive: one on which
+oobe is marked as completed, and one on which oobe continues from after the licence page (section 13.9). Only the user can accept
+the licence terms, so the tests did not go all the way from the licence page to Start. "Picture" means seen in a screenshot, "log"
+means seen in the kernel's log. The screenshots are not in the repository.
 
-### 13.1 结果
+### 13.1 Results
 
-| 项 | 结果 | 依据 |
+| Item | Result | Evidence |
 |---|---|---|
-| Start | 应用列表和图标，触摸滚动 | 图 |
-| 设置（ARM64） | 第一页；“System” 子页；返回键先回第一页，再回 Start | 图 |
-| 存储（ARM64） | StorageSense.exe 打开设置的 Storage 页 | 图 |
-| 文件资源管理器（ARM64） | 带菜单的第一页；返回键先关菜单，再离开 | 图 |
-| Windows 键 | 从应用回到 Start | 图 |
-| 主题 | 亮色和洋红强调色在第二次开机后仍在；选择后立即生效（第 13.4 节） | 图 |
-| 预装的商店应用 | 34 个区分架构的包全部是 ARM32 | 包文件 |
+| Start | App list and icons, scrolling by touch | picture |
+| Settings (ARM64) | First page; the "System" subpage; the back key goes first to the first page, then to Start | picture |
+| Storage (ARM64) | StorageSense.exe opens the Storage page of Settings | picture |
+| File Explorer (ARM64) | First page with its menu; the back key first closes the menu, then leaves | picture |
+| Windows key | From an app back to Start | picture |
+| Theme | The light theme and the magenta accent colour are still there after the second boot; they take effect as soon as they are chosen (section 13.4) | picture |
+| Preinstalled Store apps | All 34 packages that are specific to an architecture are ARM32 | package files |
 
-### 13.2 “Loading...” 是外壳的画面
+### 13.2 "Loading..." is the shell's picture
 
-【观察】“Loading...”、动点和带应用图标的启动画面由外壳画：设置的进程刚启动就冻结它（SIGSTOP），屏幕上仍然出现同样的画面。
-所以它不说明应用画了什么；只有应用自己才有的内容才算。
+[observed] "Loading...", the moving dots and the splash screen with the app's icon are drawn by the shell: with the process of
+Settings frozen (SIGSTOP) right after its start, the same picture still appears on the screen. So it does not say that the app has
+drawn anything; only content that the app alone has counts.
 
-【观察】应用出现在屏幕上时，外壳（MobileUI、ViewManagerInterop.dll）里的次序：
-`OnRequestNavigateToView` → `BeginPresentView` → `SetWindow` → `OnRequestEndPresentView(视图, 1)` → `put_IsClientWindowReady(1)` →
-`HandleAppChromeProxyPresented` → `NtModerncoreGetNavigationWindowVisual`。应用没有在进程状态管理器（PSM）登记时 “End” 不来，
-画面停在 “Loading...”。登记失败的原因是 ALPC 的 `AlpcConnectedSIDInformation` 查询被拒绝，现已修好。
+[observed] The order of events in the shell (MobileUI, ViewManagerInterop.dll) when an app appears on the screen:
+`OnRequestNavigateToView` → `BeginPresentView` → `SetWindow` → `OnRequestEndPresentView(view, 1)` → `put_IsClientWindowReady(1)` →
+`HandleAppChromeProxyPresented` → `NtModerncoreGetNavigationWindowVisual`. When the app is not registered with the process state
+manager (PSM), the "End" does not come and the picture stays at "Loading...". The registration failed because ALPC's query
+`AlpcConnectedSIDInformation` was refused; this has been fixed.
 
-`NtGdiDdDDIWaitForVerticalBlankEvent` 现在已实现（设置会调用它）；它不是上面那个问题的原因，也没有看到它带来可见的变化。
+`NtGdiDdDDIWaitForVerticalBlankEvent` is now implemented (Settings calls it); it was not the cause of the problem above, and no
+visible change from it was seen either.
 
-### 13.3 离开应用时的崩溃
+### 13.3 The crash on leaving an app
 
-【观察】文件资源管理器在按返回键离开后以 0xc000027b 结束（一次）。调用链是 RMClient.dll 的 `CommitMemoryLevelChangeCallback`，经
-twinapi.appcore 到快速失败；之前两行是 `NtQueryInformationProcess` 类 0x45 被拒绝，RMClient 的 `GetAppMemoryInformation` 用它。
-【推断】崩溃由这个拒绝引起。现在回答该类和 `NtQuerySystemInformation` 类 0x7B（同一函数接着会问）。
-【观察】之后同一进程用返回键离开 6 次都没有结束，日志中没有 0xc000027b。更长的测试见第 13.6 节。
-【观察】崩溃之后，同一会话里再启动它时只有新的应用容器令牌，没有新进程，屏幕停在 Start。已经有意重现，见第 13.6 节。
+[observed] File Explorer ended with 0xc000027b after it was left with the back key (once). The call chain is
+`CommitMemoryLevelChangeCallback` of RMClient.dll, through twinapi.appcore, to the fail fast; two lines before it,
+`NtQueryInformationProcess` class 0x45 was refused, which RMClient's `GetAppMemoryInformation` uses. [inferred] The crash was
+caused by this refusal. This class is now answered, and so is `NtQuerySystemInformation` class 0x7B (which the same function asks
+for next).
+[observed] Afterwards the same process was left with the back key 6 times and did not end, and there was no 0xc000027b in the log.
+For a longer test see section 13.6.
+[observed] After the crash, starting it again in the same session only produced a new app container token, no new process, and the
+screen stayed at Start. This has been reproduced on purpose, see section 13.6.
 
-### 13.4 选择主题时画面不变
+### 13.4 The picture did not change when a theme was chosen
 
-【观察】内核的 `NtNotifyChangeKey` 原来只返回 “pending”，从不发信号。Windows.UI.ApplicationTheme.dll（设置和文件资源管理器都载入它）用
-KEY_NOTIFY 打开 `Control Panel\Theme`（RVA 0x9288），经 `RegNotifyChangeKeyValue` 等待变化。
-【观察】实现注册表通知（nt/keywatch）后问题消失：强调色和浅色模式立即在设置、状态栏、导航栏和 Start 生效（调试盘）。
+[observed] The kernel's `NtNotifyChangeKey` used to return only "pending" and never signalled. Windows.UI.ApplicationTheme.dll
+(which both Settings and File Explorer load) opens `Control Panel\Theme` with KEY_NOTIFY (RVA 0x9288) and waits for changes
+through `RegNotifyChangeKeyValue`.
+[observed] With registry notifications implemented (nt/keywatch) the problem is gone: the accent colour and the light mode take
+effect at once in Settings, the status bar, the navigation bar and Start (debug drive).
 
-### 13.5 默认磁贴
+### 13.5 The default tiles
 
-【观察】默认磁贴、壁纸和半透明磁贴在 oobe 正常结束后出现，再次开机后仍在。调试盘，走了一遍。
-【观察】早先的调试盘没有磁贴，是因为跳过了 oobe：Start 在任何应用安装之前就应用了布局。正常顺序是 oobe 自己启动 AppPreInstaller，最后才启动 Start。
-内核和镜像在这里都没有错。
-【观察】`DefaultLayouts.xml` 在 Phone 和 Messaging 旁边放的是 Skype（第 1 列第 0 行）和 Edge（第 1 列第 1 行）。
-Edge 不在镜像里。Skype 已登记（DeploymentState 2），但随后的 MDIL 绑定失败（0x80073cf9），所以没有磁贴：DeploymentExt.dll 用
-`GetSystemWow64DirectoryW` 找 MDILBinder.exe，得到 SysWOW64，而程序在 SysArm32。KernelBase（0x12aae0、0x190bdc）只有在系统信息类 0xB5
-列出 0x1C4 时才选 SysArm32，我们的内核当时只列出 ARM64（后来的情况见 06-provisioning.md 3.3）。
-ETW 提供者：`65cacb72-8567-457a-bc48-e16b67fb3e27`（布局）、`8d43f18f-af82-450a-bfb7-d6f1b53570ba`（磁贴模型）。
+[observed] The default tiles, the wallpaper and the translucent tiles appear after oobe has ended normally, and are still there
+after another boot. Debug drive, gone through once.
+[observed] The earlier debug drives had no tiles because oobe was skipped: Start applied the layout before any app was installed.
+In the normal order oobe itself starts AppPreInstaller, and Start is started only at the very end. Neither the kernel nor the
+image was wrong here.
+[observed] `DefaultLayouts.xml` puts Skype (column 1, row 0) and Edge (column 1, row 1) next to Phone and Messaging. Edge is not
+in the image. Skype is registered (DeploymentState 2), but the MDIL binding that follows fails (0x80073cf9), so there is no tile:
+DeploymentExt.dll uses `GetSystemWow64DirectoryW` to find MDILBinder.exe and gets SysWOW64, while the program is in SysArm32.
+KernelBase (0x12aae0, 0x190bdc) chooses SysArm32 only when system information class 0xB5 lists 0x1C4, and our kernel listed only
+ARM64 at that time (for what happened later see 06-provisioning.md 3.3).
+ETW providers: `65cacb72-8567-457a-bc48-e16b67fb3e27` (layout), `8d43f18f-af82-450a-bfb7-d6f1b53570ba` (tile model).
 
-### 13.6 可靠性
+### 13.6 Reliability
 
-全部在调试盘上：从点按到出现只有该应用才能画出的画面。每个应用只有第一次是新进程，其余是回到仍在运行的进程。
+All on debug drives: from the tap until a picture appears that only that app can draw. For each app only the first time is a new
+process; the others return to the process that is still running.
 
-| 开机 | 启动 | 失败 | 时间 |
+| Boot | Starts | Failures | Time |
 |---|---|---|---|
-| 第一次，改正 0xc000027b 之后，轮流 | 40 | 0 | 设置：中位 970 ms；文件资源管理器：中位 804 ms |
-| 同一次开机，连续 10 次文件资源管理器 | 10 | 0 | 785 至 1040 ms |
-| 另一块盘的第二次开机，旧内核 | 第 9 次时会话重启 | 1 | dwm.exe 崩溃，见下 |
-| 又一块盘的第二次开机，改正后的内核，轮流 | 20 | 0 | 新进程 1623 ms 和 1437 ms，其余 711 至 1112 ms |
+| The first one, after 0xc000027b was corrected, in turn | 40 | 0 | Settings: median 970 ms; File Explorer: median 804 ms |
+| The same boot, File Explorer 10 times in a row | 10 | 0 | 785 to 1040 ms |
+| The second boot of another drive, old kernel | the session restarted at the 9th | 1 | dwm.exe crashed, see below |
+| The second boot of yet another drive, corrected kernel, in turn | 20 | 0 | new processes 1623 ms and 1437 ms, the others 711 to 1112 ms |
 
-**无锁链表。**【观察】dwm.exe 以 0xc0000005 结束，位置是 ntdll.dll 的 `ExpInterlockedPopEntrySListFault`，由 d3d10warp.dll 的工作线程调用。
-`RtlInterlockedPopEntrySList` 会读取一个可能刚被别的线程取走并释放的元素。Windows 认得这一条指令，出错后从
-`ExpInterlockedPopEntrySListResume` 重新开始；同一地址超过 0x400 次才算真正的错误（ntoskrnl.exe 15254，0x194314）。我们的内核原来直接报告异常。
-改正在 trap.cpp 的 `pop_again`；测试 `poplist` 在旧内核上 3 次都失败，在新内核上 3 次都通过。32 位的 ntdll.dll 没有这些导出名，没有查。
+**Lock-free lists.** [observed] dwm.exe ended with 0xc0000005 at `ExpInterlockedPopEntrySListFault` of ntdll.dll, called by a
+worker thread of d3d10warp.dll. `RtlInterlockedPopEntrySList` may read an element that another thread has just taken and freed.
+Windows knows this one instruction and, after the fault, begins again at `ExpInterlockedPopEntrySListResume`; only more than 0x400
+times at the same address counts as a real error (ntoskrnl.exe 15254, 0x194314). Our kernel used to report the exception directly.
+The correction is `pop_again` in trap.cpp; the test `poplist` failed all 3 times on the old kernel and passed all 3 times on the
+new one. The 32-bit ntdll.dll does not export these names; it was not examined.
 
-**应用进程被杀死。**【观察】原来对应用进程发 SIGKILL 后（在前台或后台），它在同一会话里不能再启动（6 次点按都没有新进程）。原因：
-应用容器的 Global、Local、Session 三个符号链接在第二次启动时已经存在，内核不认得 OBJ_OPENIF。
-改正后设置和文件资源管理器 12 次杀死（前台、后台各 6 次）之后的 12 次启动都成功，1.2 至 2.5 秒。在前台被杀死时 Start 自己回来。
+**App processes that are killed.** [observed] After SIGKILL was sent to an app's process (in the foreground or in the background),
+the app could not be started again in the same session (6 taps, no new process in any case). The cause: the three symbolic links
+Global, Local and Session of the app container already exist at the second start, and the kernel did not know OBJ_OPENIF. After
+the correction, Settings and File Explorer were killed 12 times (6 each in the foreground and in the background), and all 12
+starts after that succeeded, in 1.2 to 2.5 seconds. When an app is killed in the foreground, Start comes back by itself.
 
-### 13.7 写时复制的文件视图
+### 13.7 Copy-on-write file views
 
-【观察】ESENT.dll 只读映射数据库，再把单个页改为 PAGE_WRITECOPY。内核原来把写入落到文件里，使数据库损坏。改正后随机杀死会话 12 次，
-没有坏页。没有测断电。测试：`view`。
+[observed] ESENT.dll maps the database read-only and then changes single pages to PAGE_WRITECOPY. The kernel used to let those
+writes go into the file, which damaged the database. After the correction the session was killed at random 12 times, with no bad
+page. Loss of power was not tested. Test: `view`.
 
-### 13.8 许可页与全局共享句柄
+### 13.8 The licence page and global shared handles
 
-【观察】许可页的正文由 mshtml.dll 画出，它的纹理经全局句柄共享。实现之后正文显示、可以滚动、可以选中文字（普通盘）。
-正文是 `System32\en-us\oobehtm.dll.mui` 里压缩包中的 tou.htm，没有链接。
+[observed] The text of the licence page is drawn by mshtml.dll, whose texture is shared through a global handle. Once this was
+implemented, the text is shown, can be scrolled, and can be selected (an ordinary drive). The text is tou.htm in a compressed
+archive inside `System32\en-us\oobehtm.dll.mui`; it has no links.
 
-规则来自 dxgkrnl.sys 15254 的反汇编【观察】：
+The rules come from the disassembly of dxgkrnl.sys 15254 [observed]:
 
-- 句柄 = 代 << 30 | 序号 << 6 | 2。查找时不检查会话。
-- `QueryResourceInfo` 只写大小，不复制数据；未知句柄是 0xC000000D。
-- `OpenResource` 的个数、运行时数据大小和资源数据大小必须相等，否则 0xC000000D；总缓冲区太小是 0xC0000017。各分配的数据紧挨着，不对齐。
-- 创建标志 0x10（RestrictSharedAccess，mshtml 使用）附带一张允许名单，起初只有创建者。`ConfigureSharedResource` 修改名单，只有创建它的设备可以。
-  两种打开方式都检查名单。
+- Handle = generation << 30 | index << 6 | 2. The session is not checked on lookup.
+- `QueryResourceInfo` writes only the sizes and copies no data; an unknown handle gives 0xC000000D.
+- For `OpenResource` the count, the size of the runtime data and the size of the resource data must be equal, otherwise
+  0xC000000D; a total buffer that is too small gives 0xC0000017. The data of the allocations lies back to back, without alignment.
+- The creation flag 0x10 (RestrictSharedAccess, which mshtml uses) comes with a list of those allowed, at first only the creator.
+  `ConfigureSharedResource` changes the list, and only the device that created the resource may do so. Both ways of opening check
+  the list.
 
-测试 `shared`：第二个进程、拒绝、授权与撤回、逐字节比较，以及进程用 TerminateProcess 或信号结束后的释放。键控互斥体见第 13.14 节。
+Test `shared`: a second process, refusal, granting and withdrawing, comparison byte by byte, and the release after a process has
+ended by TerminateProcess or by a signal. For keyed mutexes see section 13.14.
 
-### 13.9 oobe 在许可页之后（调试盘）
+### 13.9 oobe after the licence page (debug drive)
 
-向导的许可页和隐私页只由用户本人回答；没有回答的盘到不了 Start，这是 Windows 自己的规则。镜像和 App 不写任何回答，`w10m-image verify` 拒绝带有回答的镜像。
-许可页之后依次是：日期和时间、Wi-Fi、Choose settings、设备归属、Cortana、All done，然后 Start 自己出现。
+The licence and privacy pages of the wizard are answered only by the user in person; a drive without the answers does not get to
+Start, and that is Windows' own rule. The image and the app write no answer, and `w10m-image verify` refuses an image that
+contains one. After the licence page come, in this order: date and time, Wi-Fi, Choose settings, who owns the device, Cortana, All
+done, and then Start appears by itself.
 
-- 时区的选择在内核实现 `NtSetSystemInformation` 0x66 后生效并保存（列表标出所选时区，下次开机 `time /t` 随之改变）。
-- 已知问题：页面上时区一栏的文字始终是空的，时间一栏不随时区改变；日志中没有被拒绝的调用，原因未查。
+- The choice of time zone takes effect and is saved now that the kernel implements `NtSetSystemInformation` 0x66 (the list marks
+  the chosen time zone, and `time /t` changes accordingly at the next boot).
+- Known problem: the text in the time zone field on the page is always empty, and the time field does not change with the time
+  zone; there is no refused call in the log, and the cause was not examined.
 
-### 13.10 设置与文件资源管理器（调试盘）【观察】
+### 13.10 Settings and File Explorer (debug drive) [observed]
 
-- 设置的十个一级分类都能打开。“24-hour clock” 开关在重启会话后仍是打开的。
-- 点搜索框出现触摸键盘；输入 “color” 有候选词和搜索结果，点结果进入 Colors 页。
-- 文件资源管理器：This Device、Documents、其中的文件夹和文件。点 .txt 时外壳激活 Word；它是 32 位的商店应用，没有启动。
-- Windows 自己在 Documents 里写了 “Non-Production Errors.txt”：生产自检，说明没有 Secure Boot。保持原样。
-- `NtDesktopCaptureBits`（dwm.exe 在启动应用和打开任务切换器时调用）已实现（`dcomp/driver.cpp`），只有窗口管理器可以调用。
-  任务切换器的卡片显示应用的真实画面；点卡片切换，点 X 只关闭那一个应用（图和日志）。
-- 搜索键打开 Cortana 的页面，没有出现同意页（图）。没有在那里输入文字：文字会发给微软的服务器。
+- All ten top-level categories of Settings can be opened. The "24-hour clock" switch is still on after the session is restarted.
+- Tapping the search box brings up the touch keyboard; typing "color" gives suggestions and search results, and tapping a result
+  opens the Colors page.
+- File Explorer: This Device, Documents, the folders and files in it. On tapping a .txt the shell activates Word; that is a 32-bit
+  Store app, and it did not start.
+- Windows itself wrote "Non-Production Errors.txt" into Documents: a production self-check that says there is no Secure Boot. Left
+  as it is.
+- `NtDesktopCaptureBits` (which dwm.exe calls when an app is started and when the task switcher is opened) is implemented
+  (`dcomp/driver.cpp`); only the window manager may call it. The cards of the task switcher show the real pictures of the apps;
+  tapping a card switches to it, and tapping X closes only that one app (picture and log).
+- The search key opens Cortana's page, and no consent page appeared (picture). No text was typed there: it would be sent to
+  Microsoft's servers.
 
-### 13.11 滚动时的帧率（WARP，1440x2560，虚拟机 6 个核）【观察】
+### 13.11 Frame rates while scrolling (WARP, 1440x2560, virtual machine with 6 cores) [observed]
 
-每 2 秒一个值；处理器时间以一个核为 100 %。
+One value every 2 seconds; for processor time, one core is 100%.
 
-| 画面 | 每秒帧数 | 全部 | StartHost / 应用 | dwm |
+| Picture | Frames per second | Everything | StartHost / app | dwm |
 |---|---|---|---|---|
-| Start，静止 | 0.7 至 0.9 | 2 % | 0.1 % | 0.9 % |
-| Start 的磁贴 | 23 至 43 | 295 % | 270 % | 22 % |
-| Start 的应用列表 | 19 至 60 | 301 % | 269 % | 29 % |
-| 设置 | 46 至 57 | 46 % | 7 % | 36 % |
+| Start, at rest | 0.7 to 0.9 | 2% | 0.1% | 0.9% |
+| Tiles of Start | 23 to 43 | 295% | 270% | 22% |
+| App list of Start | 19 to 60 | 301% | 269% | 29% |
+| Settings | 46 to 57 | 46% | 7% | 36% |
 
-【推断】瓶颈是 Start 自己的绘制：它每帧重画整个屏幕（每帧 3.69 百万像素），设置只移动已有的内容。Vulkan 驱动在 Start 上的收益最大。
+[inferred] The bottleneck is Start's own drawing: it redraws the whole screen in every frame (3.69 megapixels per frame), while
+Settings only moves what is already there. Start is where a Vulkan driver gains most.
 
-### 13.12 Vulkan 驱动的研究：Start 为什么每帧重画，能快多少
+### 13.12 A study for a Vulkan driver: why Start redraws every frame, and how much faster it can get
 
-**Start 必须重画整个屏幕，不是我们的内核拒绝了什么。** uixrender.dll（有完整符号）：
+**Start has to redraw the whole screen; it is not something our kernel refused.** uixrender.dll (with full symbols):
 
-- 【观察，反汇编】交换链是 FLIP_DISCARD，带可等待对象（`Device.InitializeDx`，SwapEffect 4，Flags 0x40）；用旧的 `Present`，没有脏矩形
-  （`Device.CommitScene`，虚表 0x40）；`Device.PaintScene` 每帧画完整的绘制列表。
-- 【观察，断点】每帧 31 至 32 次绘制，最多 40 次。
-- 【观察，simpleperf，2000 Hz，5 秒】StartHost 的时间 96.6 % 在 WARP 生成的代码里，内核 1.6 %，其余是 Start 自己和 DLL。
+- [observed, disassembly] The swap chain is FLIP_DISCARD with a waitable object (`Device.InitializeDx`, SwapEffect 4, Flags 0x40);
+  it uses the old `Present`, without dirty rectangles (`Device.CommitScene`, vtable 0x40); `Device.PaintScene` draws the complete
+  draw list in every frame.
+- [observed, breakpoints] 31 to 32 draws per frame, at most 40.
+- [observed, simpleperf, 2000 Hz, 5 seconds] 96.6% of StartHost's time is in code generated by WARP, 1.6% in the kernel, the rest
+  in Start itself and in DLLs.
 
-**较小的屏幕不行。**【观察】1080x1920 和 720x1280 时 dwm.exe 以 0xe0554958 结束：“Resource not found:
-res://ShellChromeAssets1080x1920!Constants.uix”。微软的包里只有 1440x2560（33 个 `_Res_` 包）。
+**A smaller screen does not work.** [observed] With 1080x1920 and with 720x1280 dwm.exe ends with 0xe0554958: "Resource not found:
+res://ShellChromeAssets1080x1920!Constants.uix". Microsoft's packages have only 1440x2560 (33 `_Res_` packages).
 
-**测量。** 一个小程序，与 Start 相似的一帧：壁纸、13 个半透明磁贴、18 个图标和文字，共 32 次绘制，1440x2560。【观察】
+**Measurement.** A small program with a frame similar to Start's: wallpaper, 13 translucent tiles, 18 icons and texts, 32 draws in
+all, 1440x2560. [observed]
 
-| | 画完 | 加上把画面取回内存 | 每帧处理器时间（带取回） |
+| | Drawing finished | Including fetching the picture back into memory | Processor time per frame (with fetching back) |
 |---|---|---|---|
-| WARP（虚拟机 6 核，Apple M4） | 10.8 ms | 10.6 ms（另一次 14.2 ms） | 53 至 64 ms |
-| PocketNT 的驱动经虚拟机的 Vulkan（同一 M4 的 GPU） | 0.7 至 0.9 ms | 2.1 至 2.3 ms | 约 3.4 ms（程序 0.7，pntgpu 2.7） |
+| WARP (virtual machine with 6 cores, Apple M4) | 10.8 ms | 10.6 ms (14.2 ms another time) | 53 to 64 ms |
+| PocketNT's driver through the virtual machine's Vulkan (GPU of the same M4) | 0.7 to 0.9 ms | 2.1 to 2.3 ms | about 3.4 ms (program 0.7, pntgpu 2.7) |
 
-两种方法的画面相同，抽查的两个点最多差 1 级。手机的 GPU 慢得多，这里只说明处理器省下多少。
+Both methods give the same picture; the two points that were spot-checked differ by at most 1 level. A phone's GPU is much slower;
+this only shows how much processor time is saved.
 
-**虚拟机的 Vulkan。**【观察】它把主机的 GPU 传进来（“Apple M4”，1.4.323），但没有 `VK_KHR_external_memory_fd` 和空描述符，所以 PocketNT 的
-pntgpu 在这里不启动。AHardwareBuffer 可以在两个进程间 mmap，但导入 Vulkan 失败（-2）。
-试验用的副本改为共享普通内存、提交前后复制用到的部分，就能运行。旧手机的驱动也可能缺这两项。
+**Vulkan in the virtual machine.** [observed] It passes the host's GPU through ("Apple M4", 1.4.323), but has neither
+`VK_KHR_external_memory_fd` nor null descriptors, so PocketNT's pntgpu does not start here. An AHardwareBuffer can be mapped with
+mmap in two processes, but importing it into Vulkan fails (-2). A copy of it for the experiment, changed to share ordinary memory
+and to copy the parts in use before and after submitting, does run. The drivers of old phones may lack these two as well.
 
-手机上没有 kernel32.dll（在 kernelbase.dll 里），所以产品的 pntd3d.dll 不能链接它。
+There is no kernel32.dll on the phone (it is inside kernelbase.dll), so the product's pntd3d.dll must not link to it.
 
-### 13.13 Start 用 GPU 驱动，dwm 留在 WARP（调试盘）
+### 13.13 Start with the GPU driver, dwm stays on WARP (debug drive)
 
-默认关闭；`POCKETNT_GPU=1` 打开，只对 `C:\PROGRAMS\Start\StartHost.exe` 有效（按完整路径判断，别处同名的程序不算）。代码是我们自己的，不改微软的文件：
+Off by default; `POCKETNT_GPU=1` turns it on, and only for `C:\PROGRAMS\Start\StartHost.exe` (decided by the full path; a program
+of the same name elsewhere does not count). The code is our own and does not change Microsoft's files:
 
-- `pntd3d.dll`（`driver/umd`）：Windows 程序里的 Direct3D 11 用户态驱动，只导入 kernelbase.dll 和 ntdll.dll；
-- `pntgpu`（`driver/gpu`）：Android 进程，执行 Vulkan；每个用 GPU 的程序一个，随最后一个设备结束；
-- `win32k/gpu.cpp`：内核的一半，启动 pntgpu，管理共享内存，发现它的死亡。
+- `pntd3d.dll` (`driver/umd`): the Direct3D 11 user-mode driver inside the Windows program; it imports only kernelbase.dll and
+  ntdll.dll;
+- `pntgpu` (`driver/gpu`): an Android process that runs Vulkan; one for each program that uses the GPU, ending with its last
+  device;
+- `win32k/gpu.cpp`: the kernel's half, which starts pntgpu, manages the shared memory, and notices its death.
 
-**与 WARP 共享纹理。**【观察】dwm 上的 WARP 按自己的规则打开共享纹理，不看描述里的行距：宽和高先进到偶数，行距等于偶数宽乘每像素字节数。
-描述是 24 个 u32：`{3, 宽, 高, 1, 格式, 行距, 大小, 1, 1, 0, 绑定, 1, 0×10, 0x80, 0}`。每次 Present 后 DXGI 调用 RotateResourceIdentities，
-驱动只交换分配和内存，图像不动。
+**Sharing textures with WARP.** [observed] WARP in dwm opens a shared texture by its own rule and ignores the pitch in the
+description: width and height are first rounded up to even numbers, and the pitch is the even width times the bytes per pixel. The
+description is 24 u32: `{3, width, height, 1, format, pitch, size, 1, 1, 0, bind, 1, 0×10, 0x80, 0}`. After every Present DXGI
+calls RotateResourceIdentities; the driver exchanges only the allocations and the memory, and the images stay where they are.
 
-**画面。**【观察，逐点比较】磁贴、滚动后、文件夹、应用列表、字母表、返回后；深色，以及浅色加洋红强调色：与 WARP 最多差 2 级（共 255 级），
-差 2 级的每张图最多 3 个点。圆环能动以后，时钟和圆环除外：两次会话里圆环处在不同的时刻。
+**The picture.** [observed, compared point by point] Tiles, after scrolling, a folder, the app list, the alphabet, after going
+back; dark, and light with the magenta accent colour: at most 2 levels (of 255) different from WARP, and at most 3 points per
+picture that differ by 2 levels. Since the ring has been able to move, the clock and the ring are excepted: the ring is at a
+different moment in the two sessions.
 
-**滚动时的帧率和处理器时间**【观察，虚拟机 6 核】
+**Frame rate and processor time while scrolling** [observed, virtual machine with 6 cores]
 
-| 画面 | WARP | GPU 驱动 |
+| Picture | WARP | GPU driver |
 |---|---|---|
-| 磁贴 | 42 至 44 帧，361 % | 44 至 50 帧，62 % |
-| 应用列表 | 57 至 60 帧，365 % | 60 帧，91 % |
-| 静止 | 1 % | 3 % |
+| Tiles | 42 to 44 frames, 361% | 44 to 50 frames, 62% |
+| App list | 57 to 60 frames, 365% | 60 frames, 91% |
+| At rest | 1% | 3% |
 
-**自动退回 WARP。**【观察】
+**Falling back to WARP by itself.** [observed]
 
-| 情况 | 结果 |
+| Case | Result |
 |---|---|
-| GPU 缺少 Direct3D 11.0 必须有的功能，或 pntgpu 一启动就坏 | 本次会话从头用 WARP |
-| 滚动时 SIGKILL pntgpu（4 次会话，每次 2 回） | 第一次“设备已移除”，同一个 StartHost 在新的 pntgpu 上继续；第二次改用 WARP |
-| 圆环在动时 SIGKILL pntgpu（22 次会话，每次 2 回；改正第 13.15 节的显示模式之后） | 每次都继续显示，没有黑屏（看图） |
-| pntgpu 不动（SIGSTOP） | 10 秒后当作丢失，同上 |
+| The GPU lacks a feature that Direct3D 11.0 must have, or pntgpu fails as soon as it starts | WARP from the beginning for this session |
+| SIGKILL to pntgpu while scrolling (4 sessions, twice in each) | The first time "device removed", and the same StartHost goes on with a new pntgpu; the second time it changes to WARP |
+| SIGKILL to pntgpu while the ring is moving (22 sessions, twice in each; after the display modes of section 13.15 were corrected) | It went on displaying every time, no black screen (seen in pictures) |
+| pntgpu does not move (SIGSTOP) | Treated as lost after 10 seconds, then as above |
 
-**反复启动。**【观察，调试盘；同一份代码，各一个会话，设置和文件资源管理器轮流，由画面判断】
+**Starting apps repeatedly.** [observed, debug drive; the same code, one session each, Settings and File Explorer in turn, judged
+by the picture]
 
-| 驱动 | 启动 | 失败 | 共享纹理：产生 / 释放 |
+| Driver | Starts | Failures | Shared textures: created / released |
 |---|---|---|---|
 | GPU | 40 | 0 | 235 / 231 |
 | WARP | 40 | 0 | 235 / 231 |
 
-后来的系列，条件相同【观察】：
+Later series, under the same conditions [observed]:
 
-| 内核 | 驱动 | 会话 | 启动 | 失败 |
+| Kernel | Driver | Sessions | Starts | Failures |
 |---|---|---|---|---|
-| 0.4 之前的两个候选版 | WARP | 3 | 60 | 0 |
+| Two release candidates before 0.4 | WARP | 3 | 60 | 0 |
 | 0.4 | WARP | 3 | 50 | 0 |
-| 合并前最后的树，没有 `POCKETNT_GPU_LACKS` | GPU | 1 | 40 | 0 |
-| 同上 | WARP | 1 | 40 | 0 |
-| 合并后的 `kernel/`（加了日志行）和镜像里的 pntd3d.dll | GPU | 1 | 40 | 0 |
-| 0.5（目录、端口、令牌的描述符也检查） | WARP（`POCKETNT_GPU=0`） | 1 | 40 | 0 |
-| 同上 | GPU（`POCKETNT_GPU=1`） | 1 | 40 | 0 |
+| The last tree before the merge, without `POCKETNT_GPU_LACKS` | GPU | 1 | 40 | 0 |
+| Same as above | WARP | 1 | 40 | 0 |
+| `kernel/` after the merge (with log lines added) and the pntd3d.dll in the image | GPU | 1 | 40 | 0 |
+| 0.5 (the descriptors of directories, ports and tokens are checked too) | WARP (`POCKETNT_GPU=0`) | 1 | 40 | 0 |
+| Same as above | GPU (`POCKETNT_GPU=1`) | 1 | 40 | 0 |
 
-0.5 的两次会话里，日志里没有崩溃、异常或 “START AGAIN”。
+In the two sessions of 0.5 there is no crash, no exception and no "START AGAIN" in the log.
 
-剩下的共享纹理在 4 到 11 个之间变化，取决于计数的时刻，不随启动次数增长。
+The number of shared textures left over varies between 4 and 11, depending on the moment of counting, and does not grow with the
+number of starts.
 
-**pntd3d.dll 和内核必须一起换。** 镜像从 2026-12-26 起带有 pntd3d.dll（`profiles/full.toml` 的 `[[ours]]`，按校验和核对）。合并之前的内核（0.4 和更早）
-只要看到这个文件，就让每个程序都用 GPU，不管开关；`dwm` 测试因此颜色错误【观察】。合并后的内核没有 `POCKETNT_GPU` 时不加载它。
-驱动由 `kernel/driver/umd/build.sh 目录/pntd3d.dll` 构建，相同的源代码得到相同的文件。
+**pntd3d.dll and the kernel must be replaced together.** The image has contained pntd3d.dll since 2026-12-26 (`[[ours]]` in
+`profiles/full.toml`, checked by checksum). A kernel from before the merge (0.4 and earlier) lets every program use the GPU as
+soon as it sees this file, whatever the switch says; the `dwm` test therefore gets wrong colours [observed]. The kernel after the
+merge does not load it without `POCKETNT_GPU`. The driver is built with `kernel/driver/umd/build.sh DIRECTORY/pntd3d.dll`; the
+same source code gives the same file.
 
-更早的一次 GPU 会话里，设置有一次跳到地址 0 后退出（窗口过程，MinUser 快速失败）。那份代码还漏纹理；之后没有再出现，原因不明。
+In an even earlier GPU session Settings once jumped to address 0 and exited (window procedure, MinUser fail fast). That code also
+leaked textures; the exit has not been seen again since, and its cause is unknown.
 
-**没有测试：**导出 GPU 自己的内存（`VK_KHR_external_memory_fd`）。虚拟机没有它，只运行过复制的方式。
+**Not tested:** exporting the GPU's own memory (`VK_KHR_external_memory_fd`). The virtual machine does not have it, so only the
+way with copying has been run.
 
-**功能级别。** 已决定：只有 StartHost.exe 例外，它可以在缺少流输出、几何着色器或裁剪距离的 GPU 上用 GPU 驱动；其他功能缺一项也不行，其他程序缺任何一项都用 WARP。
-驱动此时对 StartHost 声称 11.0，所以创建这些东西必须失败：驱动在创建时检查着色器的指令（`needs_of`，`driver/umd/main.cpp`），缺少就报告“设备已移除”，内核记录一行，
-本次会话从此用 WARP。流输出的查询也算在内。
+**Feature level.** Decided: only StartHost.exe is an exception and may use the GPU driver on a GPU that lacks stream output,
+geometry shaders or clip distances; no other feature may be missing, and for all other programs any missing feature means WARP.
+The driver then claims 11.0 to StartHost, so creating these things must fail: the driver checks the instructions of a shader when
+it is created (`needs_of`, `driver/umd/main.cpp`) and, if something is missing, reports "device removed"; the kernel logs a line,
+and this session uses WARP from then on. Queries for stream output count too.
 
-虚拟机的 GPU 正好缺这三项【观察】，所以这条路能在这里测试：
+The GPU of the virtual machine lacks exactly these three [observed], so this path can be tested here:
 
-| 测试 | 结果【观察】 |
+| Test | Result [observed] |
 |---|---|
-| 一个测试程序真的创建几何着色器、裁剪距离、流输出、流输出查询 | 四种都得到 0x887A0005，下一个设备是 WARP，同样的调用成功 |
-| 同一程序，没有 `POCKETNT_GPU_LACKS=ok` | 从头是 WARP |
-| 同一程序改名 `C:\t\StartHost.exe`，`POCKETNT_GPU=1` | 从头是 WARP |
-| StartHost，强制第 1、5、9、14 个着色器失败（`POCKETNT_GPU_FAIL=N`），后两次在使用当中 | 同一个 StartHost 改用 WARP 继续，磁贴完整（看图） |
+| A test program really creates a geometry shader, a clip distance, stream output and a stream output query | All four get 0x887A0005, the next device is WARP, and the same calls succeed |
+| The same program, without `POCKETNT_GPU_LACKS=ok` | WARP from the beginning |
+| The same program renamed `C:\t\StartHost.exe`, `POCKETNT_GPU=1` | WARP from the beginning |
+| StartHost, with shader number 1, 5, 9 and 14 forced to fail (`POCKETNT_GPU_FAIL=N`), the last two while in use | The same StartHost goes on with WARP, the tiles are complete (seen in pictures) |
 
-**日志里的一行**说明谁画 Start，每次改变都再写：`[start] drawn by GPU Apple M4`，或 `[start] drawn by WARP, because ...`（开关没有打开、没有 pntgpu、
-没有 pntd3d.dll、GPU 缺少什么、丢失了几次、需要缺少的功能）。
+**One line in the log** says who draws Start, and it is written again at every change: `[start] drawn by GPU Apple M4`, or
+`[start] drawn by WARP, because ...` (the switch is not on, there is no pntgpu, there is no pntd3d.dll, what the GPU lacks, how
+many times it was lost, a missing feature was needed).
 
-**归还纹理。** `pfnDeallocateCb` 带资源句柄时，数量必须是 0，列表必须是空指针；给了列表指针，Direct3D 返回 E_INVALIDARG，内核什么也收不到。
-【观察】因此每次离开 Start 再回来就留下 3 个纹理（42 MB），46 个之后会话的共享内存用完，整个会话结束。现已改正。
+**Giving textures back.** When `pfnDeallocateCb` is given a resource handle, the count must be 0 and the list must be a null
+pointer; with a list pointer Direct3D returns E_INVALIDARG, and the kernel hears nothing of it. [observed] So every time Start was
+left and entered again, 3 textures (42 MB) stayed behind; after 46 of them the session's shared memory was used up, and the whole
+session ended. This has been corrected.
 
-共享内存快满时（剩 64 MB），内核拒绝新的共享纹理，不再结束会话。设备销毁时，它剩下的纹理一起释放：丢失设备后 Direct3D 自己不释放。
+When shared memory is nearly full (64 MB left), the kernel refuses new shared textures and no longer ends the session. When a
+device is destroyed, the textures it still has are released with it: after a device is lost, Direct3D does not release them
+itself.
 
-**进程和内存**【观察，设置和文件资源管理器都打开】：两种驱动都是 30 个内核进程（其中 2 个属于测试脚本），GPU 驱动另加 1 个 pntgpu。
-StartHost 78 MB（WARP 61 MB），pntgpu 25 MB；全部进程合计 781 MB（WARP 693 MB）。改正漏纹理之前 StartHost 是 135 MB。安装和 oobe 期间没有 pntgpu【推断：只有 StartHost.exe 能启动它，看过的日志里它在 oobe 结束前后才启动】。
+**Processes and memory** [observed, with Settings and File Explorer both open]: 30 kernel processes with either driver (2 of them
+belong to the test script), and 1 pntgpu more with the GPU driver. StartHost 78 MB (WARP 61 MB), pntgpu 25 MB; all processes
+together 781 MB (WARP 693 MB). Before the texture leak was corrected StartHost had 135 MB. There is no pntgpu during installation
+and oobe [inferred: only StartHost.exe can start it, and in the logs looked at it started only around the end of oobe].
 
-**Start 用到的功能**【观察，磁贴、列表、文件夹、圆环】：只有顶点和像素着色器。pntgpu 对其他每种功能（几何、曲面细分、计算、流输出、裁剪距离、
-无序访问）在第一次使用时写一行日志，没有出现。
+**Features that Start uses** [observed, tiles, list, folder, ring]: only vertex and pixel shaders. pntgpu writes a log line at the
+first use of each of the other features (geometry, tessellation, compute, stream output, clip distances, unordered access), and
+none appeared.
 
-变量（只为测试）：`POCKETNT_GPU_LACKS=ok` 让任何程序在缺功能的 GPU 上也得到驱动，`POCKETNT_GPU_FAIL=N` 让第 N 个着色器失败，`POCKETNT_GPU_MEMORY=copy` 强制复制，`POCKETNT_GPU_NULL=0` 测试没有空描述符的路径，`POCKETNT_TEXTURESTATS=1` 记录每个共享纹理的产生和释放。
+Variables (only for tests): `POCKETNT_GPU_LACKS=ok` gives any program the driver even on a GPU that lacks features,
+`POCKETNT_GPU_FAIL=N` makes the N-th shader fail, `POCKETNT_GPU_MEMORY=copy` forces copying, `POCKETNT_GPU_NULL=0` tests the path
+without null descriptors, `POCKETNT_TEXTURESTATS=1` logs the creation and release of every shared texture.
 
-### 13.14 Cortana 磁贴的圆环：键控互斥体
+### 13.14 The ring of the Cortana tile: keyed mutexes
 
-【观察】Persona.dll 在自己的线程和设备上画圆环（画面是 PersonaAssets.dll 里的 GIF），经 304x354 的共享纹理交给 Start。它需要三件以前没有的东西（`win32k/dxgk_mutex.cpp`，
-`dxgk_share.cpp`）：
+[observed] Persona.dll draws the ring on its own thread and device (the pictures are GIFs in PersonaAssets.dll) and hands it to
+Start through a shared texture of 304x354. It needs three things that were missing before (`win32k/dxgk_mutex.cpp`,
+`dxgk_share.cpp`):
 
-1. `NtGdiDdDDICreateKeyedMutex2`，标志 1（NtSecuritySharing）：没有全局句柄；结构已与 d3d11.dll 0xEFB88 核对。
-2. `NtGdiDdDDIShareObjects` 一次共享三个对象：纹理、互斥体、围栏。
-3. `NtGdiDdDDIOpenResourceFromNtHandle` 把三者一起还给打开者（互斥体 0x54，围栏 0x64）。
+1. `NtGdiDdDDICreateKeyedMutex2` with flag 1 (NtSecuritySharing): there is no global handle; the structure has been checked
+   against d3d11.dll 0xEFB88.
+2. `NtGdiDdDDIShareObjects` sharing three objects at once: texture, mutex, fence.
+3. `NtGdiDdDDIOpenResourceFromNtHandle` giving all three back to the opener (mutex 0x54, fence 0x64).
 
-等待者每 100 毫秒看一次持有者的进程是否还在；不在了就返回 WAIT_ABANDONED，不会永远等下去。
-GPU 驱动另外需要 `OpenResource`：同一进程的两个设备共用一个 pntgpu，所以打开的纹理就是同一个图像。别的进程的纹理它不能打开。
+A waiting thread looks every 100 milliseconds whether the owner's process still exists; if not, it returns WAIT_ABANDONED, so
+nobody waits for ever. The GPU driver additionally needs `OpenResource`: two devices of the same process share one pntgpu, so the
+opened texture is the same image. It cannot open textures of other processes.
 
-【观察】圆环出现。它在 Start 出现时动一次，以后每次从应用回到 Start 又动一次；从应用列表回来不动。
+[observed] The ring appears. It moves once when Start appears, and again every time one returns from an app to Start; it does not
+move on returning from the app list.
 
-**代价。** GIF 每 30 毫秒换一帧，每一帧都让 uixrender 重画整个 Start，WARP 每次约 50 到 60 毫秒处理器时间。
-【观察，调试盘，虚拟机 6 核，宽磁贴；按 Windows 键从设置回到 Start 之后的 88 秒，各测一次】
+**What it costs.** The GIF changes its frame every 30 milliseconds, and every frame makes uixrender redraw the whole of Start,
+which takes WARP about 50 to 60 milliseconds of processor time each time. [observed, debug drive, virtual machine with 6 cores,
+wide tile; the 88 seconds after returning from Settings to Start with the Windows key, measured once each]
 
-| 处理器时间（核秒） | WARP | GPU 驱动 |
+| Processor time (core seconds) | WARP | GPU driver |
 |---|---|---|
 | StartHost | 93.5 | 1.9 |
 | dwm | 9.2 | 7.9 |
-| pntgpu | 没有 | 5.3 |
-| 合计 | 103 | 15 |
+| pntgpu | none | 5.3 |
+| Total | 103 | 15 |
 
-两种驱动下圆环都动约 32 秒，之后 Start 用 0。WARP 期间平均约 3 个核。Start 刚出现时那一次以前量到约 22 秒；为什么不同，没有查。
+With both drivers the ring moves for about 32 seconds, and after that Start uses 0. During that time WARP takes about 3 cores on
+average. For the time when Start first appears, about 22 seconds had been measured earlier; why this differs was not examined.
 
-**磁贴大小**【观察，WARP，每种大小都是新的会话，大小由画面确认，回到 Start 后 28 秒内 StartHost 的核秒】
+**Tile size** [observed, WARP, a new session for every size, the size confirmed by the picture, core seconds of StartHost in the
+28 seconds after returning to Start]
 
-| Cortana 磁贴 | 核秒 |
+| Cortana tile | Core seconds |
 |---|---|
-| 宽 | 71、75、81、75 |
-| 中 | 84（只测一次） |
-| 小 | 3、4（圆环显示，但不动） |
+| Wide | 71, 75, 81, 75 |
+| Medium | 84 (measured only once) |
+| Small | 3, 4 (the ring is shown but does not move) |
 
-这是找到的唯一属于 Windows 自己的办法：用户长按磁贴，把它改成小的。镜像里的默认大小没有改。
-注意：在同一次会话里改过大小之后，任何大小的圆环都不再动，所以改完必须重新启动会话再测；开始时因此得到过错误的 0。
+This is the only way found that belongs to Windows itself: the user presses the tile for a long time and makes it small. The
+default size in the image was not changed. Note: once the size has been changed in a session, the ring no longer moves at any size
+in that session, so the session has to be restarted after the change before measuring; at the beginning this led to a wrong 0.
 
-**没有找到别的 Windows 设置。**【推断，来自静态分析】Start 的模块不查询“播放动画”（SPI 0x1042），也不查询省电模式；dwmcore 没有降低帧率的设置；
-uixrender 里的 `FrameRate` 只是跟踪事件。磁贴的编辑模式只有“取消固定”和“改变大小”【观察】。
+**No other Windows setting was found.** [inferred, from static analysis] Start's modules query neither "play animations" (SPI
+0x1042) nor battery saver; dwmcore has no setting that lowers the frame rate; `FrameRate` in uixrender is only a trace event. The
+edit mode of a tile offers only "unpin" and "resize" [observed].
 
-**更慢的显示时钟**【观察，实验，代码已去掉】：动画按时间前进，跳过来不及的帧，所以时长不变。这是我们的时钟，不是 Windows 的设置，没有采用。
+**A slower display clock** [observed, an experiment, the code has been removed]: animations advance by time and skip the frames
+they are too late for, so they last just as long. This is our clock, not a setting of Windows, and it was not adopted.
 
-| 时钟 | Start 出现后 32 秒的核秒 |
+| Clock | Core seconds in the 32 seconds after Start appears |
 |---|---|
 | 60 Hz | 68 |
 | 30 Hz | 63 |
 | 20 Hz | 41 |
 
-### 13.15 Start 永远停在 “Loading...” 或黑屏：显示模式少了 4 字节
+### 13.15 Start stayed at "Loading..." or a black screen for ever: display modes were 4 bytes short
 
-【观察】dxgi.dll 按每个显示模式 44 字节计算（0x55AD8），我们的 `NtGdiDdDDIGetDisplayModeList` 只填了 40 字节。最后 4 字节留着内存里原来的内容；
-其中一位表示立体显示，被置位时 DXGI 丢掉这个模式，uixrender.dll（`Device.GetFirstMatchingMode`）得不到模式，于是无休止地重试。
+[observed] dxgi.dll counts 44 bytes for each display mode (0x55AD8), and our `NtGdiDdDDIGetDisplayModeList` filled in only 40. The
+last 4 bytes kept what was in memory before; one of their bits means stereo display, and when it is set DXGI drops the mode,
+uixrender.dll (`Device.GetFirstMatchingMode`) gets no mode, and so tries again endlessly.
 
-- 【观察，试了一次】故意写入 0x10：WARP 上 Start 停在 “Loading...”，两个进程满负荷。
-- 【观察】没有故意写入时，在丢失设备的测试中两次出现黑屏；其中一次的跟踪显示同样的无休止查询。
-- 【推断】正常启动时也可能偶然发生；没有见过。
+- [observed, tried once] With 0x10 written on purpose: on WARP Start stays at "Loading...", with two processes at full load.
+- [observed] Without writing it on purpose, a black screen appeared twice in the tests of losing the device; a trace of one of
+  them shows the same endless queries.
+- [inferred] It could also happen by chance in a normal start; this has not been seen.
 
-现在 44 字节全部填写。测试 `keyed` 用填满 0xFF 的缓冲区检查。
+All 44 bytes are now filled in. The test `keyed` checks this with a buffer filled with 0xFF.
 
-### 13.16 0.6 与 0.5 的内核对比；没有任务的后台宿主为什么会结束（2026-12-26 晚）
+### 13.16 The kernels of 0.6 and 0.5 compared; why a background host without a task ends (evening of 2026-12-26)
 
-两个内核都不改动，同一台虚拟机，同一块盘，交替运行。
+Neither kernel was changed; the same virtual machine, the same drive, run alternately.
 
-**到完整的 Start**【观察】：每种设置各 10 次启动，40 次全部成功。时间从内核启动算起，到整幅画面与参考图相同为止。
+**Until Start is complete** [observed]: 10 starts for each setting, all 40 succeeded. The time runs from the start of the kernel
+until the whole picture is the same as the reference picture.
 
 | `POCKETNT_GPU` | 0.5 | 0.6 |
 |---|---|---|
-| 0 | 7.6 秒（7.1 至 8.2） | 7.6 秒（7.0 至 8.4） |
-| 1 | 7.6 秒（7.0 至 8.0） | 7.3 秒（7.0 至 8.0） |
+| 0 | 7.6 seconds (7.1 to 8.2) | 7.6 seconds (7.0 to 8.4) |
+| 1 | 7.6 seconds (7.0 to 8.0) | 7.3 seconds (7.0 to 8.0) |
 
-除时钟和 Cortana 的圆环外，`POCKETNT_GPU=0` 的 20 张图完全相同；`=1` 的 20 张与它们最多差一级颜色。按日志里的开始和结束计算，同时最多 24 至 25 个进程，两个内核一样。
+Apart from the clock and Cortana's ring, the 20 pictures with `POCKETNT_GPU=0` are identical; the 20 with `=1` differ from them by
+at most one colour level. Counted from the starts and ends in the log, there are at most 24 to 25 processes at the same time, the
+same for both kernels.
 
-**各处五轮**【观察，毫秒，最小/中间/最大】，`POCKETNT_GPU=0`，从手指离开到只有这个画面才有的部分出现：
+**Five rounds through all places** [observed, milliseconds, minimum/median/maximum], `POCKETNT_GPU=0`, from lifting the finger
+until the part appears that only this picture has:
 
 | | 0.5 | 0.6 |
 |---|---|---|
-| 应用列表 | 854/907/1054 | 862/903/1075 |
-| 设置 | 1034/1051/1367 | 1027/1103/1459 |
-| 触摸键盘 | 463/472/521 | 416/468/489 |
-| 文件资源管理器 | 822/871/1100 | 821/825/1285 |
-| 任务切换器 | 291/348/371 | 301/362/416 |
-| 搜索键 | 966/972/996 | 967/1011/1208 |
-| 回到 Start | 584/978/1027 | 571/976/1020 |
+| App list | 854/907/1054 | 862/903/1075 |
+| Settings | 1034/1051/1367 | 1027/1103/1459 |
+| Touch keyboard | 463/472/521 | 416/468/489 |
+| File Explorer | 822/871/1100 | 821/825/1285 |
+| Task switcher | 291/348/371 | 301/362/416 |
+| Search key | 966/972/996 | 967/1011/1208 |
+| Back to Start | 584/978/1027 | 571/976/1020 |
 
-ContactSupport（32 位）第一次出现白页和按钮：9.1 秒对 5.4 秒，`=1` 时 9.9 秒对 4.6 秒。这时标题文字可能还没有画出来，所以不是“页面画完”的时间。
-点 Documents 里的 .txt，两个内核都打不开它，有时显示 “Could not launch the file”：能打开文件的都是商店应用。
+ContactSupport (32-bit), until the white page and the button first appear: 9.1 seconds against 5.4 seconds, with `=1` 9.9 seconds
+against 4.6 seconds. The title text may not have been drawn yet at that moment, so this is not the time until "the page is
+finished". On tapping a .txt in Documents, neither kernel can open it, and sometimes "Could not launch the file" is shown: the
+apps that can open files are all Store apps.
 
-**没有任务的后台宿主**【反汇编 bisrv.dll、psmsrv.dll 15254；观察】——第一眼像是 0.6 的错误，其实是 Windows 自己的规则：
+**Background hosts without a task** [disassembly of bisrv.dll and psmsrv.dll 15254; observed]: at first sight this looked like an
+error in 0.6, but it is Windows' own rule:
 
-- 后台宿主（例如 Cortana 的 backgroundTaskHost.exe）没有任务后再留 60 秒（`EmptyHostTimeoutForNonMixedModeHost`，默认 60000 毫秒；混合宿主 300000；我们的注册表都没有设置）。
-- BrokerInfrastructure（bisrv.dll，在 DcomLaunch 宿主里）的定时器每隔较短时限的一半，即 30 秒，看一次。
-- 到时由 psmsrv.dll 的 `PsmpTerminateJobObject` 结束它的作业，状态是 1；下次需要时重新启动。这不是崩溃。
-  两个内核按同样的时刻按搜索键（宿主启动后 70、140、209 秒），宿主都在 209.98 和 209.97 秒结束。
+- A background host (for example Cortana's backgroundTaskHost.exe) stays for another 60 seconds once it has no task
+  (`EmptyHostTimeoutForNonMixedModeHost`, default 60000 milliseconds; mixed hosts 300000; our registry sets neither).
+- A timer of BrokerInfrastructure (bisrv.dll, in the DcomLaunch host) looks once every half of the shorter limit, that is every 30
+  seconds.
+- When the time is up, `PsmpTerminateJobObject` of psmsrv.dll ends its job, with status 1; it is started again the next time it is
+  needed. This is not a crash. With the search key pressed at the same moments on both kernels (70, 140 and 209 seconds after the
+  host's start), the host ended at 209.98 and 209.97 seconds.
 
-sihost.exe 里 RPCRT4.dll+0x5598c 的访问违例（读 0x2d00000035）两个内核都有，但不是每个会话都有；程序自己处理了它，继续运行。原因没有查。
+The access violation at RPCRT4.dll+0x5598c in sihost.exe (reading 0x2d00000035) occurs with both kernels, but not in every
+session; the program handles it itself and goes on running. The cause was not examined.
 
-### 13.17 知道文件权限的盘：0.6，`POCKETNT_FILES=log`（调试盘，2026-12-26 晚）
+### 13.17 A drive on which the rights of files are known: 0.6, `POCKETNT_FILES=log` (debug drive, evening of 2026-12-26)
 
-盘由 0.6 的内核自己建立，所以带有“权限已知”的标记；oobe 只是被标为完成，没有人接受许可或隐私设置。
-10 个会话的日志里，每个会话都有 “the rights of 6546 files of the image are known”，没有 “IS NOT COMPLETE”。
+The drive was set up by the 0.6 kernel itself, so it carries the mark "rights are known"; oobe was merely marked as completed, and
+nobody accepted the licence or the privacy settings. In the logs of 10 sessions, every session has "the rights of 6546 files of
+the image are known", and none has "IS NOT COMPLETE".
 
-**启动**【观察】：没有失败的启动。预装应用装完之后的 5 次为 6.8 至 8.0 秒。没有磁贴，Start 停在应用列表，所以这个数不能与 13.16 的直接比较。
-可以比较的是同一块盘的两个副本，一个总是 `log`，一个总是 `off`，轮流各 8 次：
+**Starts** [observed]: no start failed. The 5 after the preinstalled apps had been installed took 6.8 to 8.0 seconds. There are no
+tiles, and Start stays at the app list, so this number cannot be compared directly with those of 13.16. What can be compared is
+two copies of the same drive, one always with `log`, one always with `off`, 8 times each, in turn:
 
-| | 平均 | 中间 | 范围 |
+| | Mean | Median | Range |
 |---|---|---|---|
-| `log` | 9.88 秒 | 10.18 秒 | 9.17 至 10.43 秒 |
-| `off` | 9.75 秒 | 10.09 秒 | 8.99 至 10.35 秒 |
+| `log` | 9.88 seconds | 10.18 seconds | 9.17 to 10.43 seconds |
+| `off` | 9.75 seconds | 10.09 seconds | 8.99 to 10.35 seconds |
 
-差 0.13 秒，小于各次之间的差别：看不出变慢，更小的差别这个测量分辨不了。两边都比平时慢约 2 至 3 秒，是因为轮流用两块盘时文件不在缓存里：
-同一块盘接连启动 4 次是 10.2、6.8、6.8、7.9 秒。
+The difference is 0.13 seconds, less than the differences between single runs: no slowdown can be seen, and this measurement
+cannot resolve a smaller one. Both are about 2 to 3 seconds slower than usual, because the files are not in the cache when two
+drives are used in turn: the same drive started 4 times in a row takes 10.2, 6.8, 6.8 and 7.9 seconds.
 
-- **一次 `off` 就会去掉标记**【观察；rights.cpp】，以后用 `log` 也只写 “THE RIGHTS OF FILES ARE NOT KNOWN”。第一次比较因此作废：`off` 和 `log` 用了同一块盘。
+- **A single `off` removes the mark** [observed; rights.cpp], and from then on `log` too only writes "THE RIGHTS OF FILES ARE NOT
+  KNOWN". The first comparison was therefore void: `off` and `log` had used the same drive.
 
-**各处**【图，日志】：`POCKETNT_GPU=0` 五轮、`=1` 一轮，每一处每次都出现。没有程序在屏幕上显示错误。点 .txt 时 Windows 问是否到商店找应用（没有按任何按钮）。
+**All places** [picture, log]: five rounds with `POCKETNT_GPU=0`, one with `=1`; every place appeared every time. No program
+showed an error on the screen. On tapping a .txt Windows asks whether to look for an app in the Store (no button was pressed).
 
-**拒绝的名单**：23 种（程序、账户、路径、要求的权限）。现在只写日志，都放行了。按程序：
+**The list of refusals**: 23 kinds (program, account, path, right requested). At present they are only logged, and all were let
+through. By program:
 
-| 程序 | 路径 | 要求 |
+| Program | Path | Requested |
 |---|---|---|
-| svchost `netsvcs`，LOCAL SERVICE | `C:\Data\SharedData`、`…\ServiceProfiles` | 列目录属性（100080） |
-| svchost `LocalService`，LOCAL SERVICE | `System32\IPHLPAPI.DLL` | 只许询问的句柄 |
-| RuntimeBroker | `C:\DPP`、`C:\EFIESP`、`C:\MMOS`；`C:\Data\PROGRAMS`、`…\WINDOWSAPPS`；`ProgramData\Microsoft\Windows`（建子目录）、`…\Caches`（写）；`profext.dll` | 100080；100001；4；2；只许询问 |
-| DataMigrationManager（容器内） | `C:\Data\ProgramData` | 80 |
-| mdilbinder（容器内，只在安装应用时） | `C:\Data\ProgramData` 至 `…\AppRepository\PACKAGES`，共 5 级 | 80 |
-| FileExplorer、SearchUI、backgroundTaskHost（容器内） | `ProgramData\Microsoft\Windows\Caches` | READ_CONTROL（20000） |
-| backgroundTaskHost（Cortana，容器内） | 自己的 `LocalState\DeviceSearchCache` 和其中的文件 | 含 ACCESS_SYSTEM_SECURITY（1000000） |
+| svchost `netsvcs`, LOCAL SERVICE | `C:\Data\SharedData`, `…\ServiceProfiles` | listing directory attributes (100080) |
+| svchost `LocalService`, LOCAL SERVICE | `System32\IPHLPAPI.DLL` | a handle that may only query |
+| RuntimeBroker | `C:\DPP`, `C:\EFIESP`, `C:\MMOS`; `C:\Data\PROGRAMS`, `…\WINDOWSAPPS`; `ProgramData\Microsoft\Windows` (create a subdirectory), `…\Caches` (write); `profext.dll` | 100080; 100001; 4; 2; query only |
+| DataMigrationManager (in a container) | `C:\Data\ProgramData` | 80 |
+| mdilbinder (in a container, only while an app is being installed) | `C:\Data\ProgramData` to `…\AppRepository\PACKAGES`, 5 levels in all | 80 |
+| FileExplorer, SearchUI, backgroundTaskHost (in a container) | `ProgramData\Microsoft\Windows\Caches` | READ_CONTROL (20000) |
+| backgroundTaskHost (Cortana, in a container) | its own `LocalState\DeviceSearchCache` and the files in it | includes ACCESS_SYSTEM_SECURITY (1000000) |
 
-【推断】最后一行在真的 Windows 上也会被拒绝，除非账户有 SeSecurityPrivilege；要在 `on` 时单独看。没有覆盖：oobe 自己的页面（这块盘跳过了它们）。
+[inferred] The last row would be refused on a real Windows too, unless the account has SeSecurityPrivilege; this needs a separate
+look with `on`. Not covered: oobe's own pages (this drive skipped them).
 
-**15.8 分钟的一个会话**【观察】，20 轮，不停地切换画面，`POCKETNT_GPU=0`：
+**One session of 15.8 minutes** [observed], 20 rounds, switching between pictures without a pause, `POCKETNT_GPU=0`:
 
-| 启动后 | 处理器时间 | 平均用几个核 | 内存（PSS） | 打开的文件 | 线程 | 进程 |
+| After the start | Processor time | Cores used on average | Memory (PSS) | Open files | Threads | Processes |
 |---|---|---|---|---|---|---|
-| 10 秒，还没有打开应用 | 13 秒 | | 588 MB | 2154 | | 26 |
-| 8.5 分钟 | 824 秒 | 1.6 | 1073 MB | 3390 | 752 | 32 |
-| 15.7 分钟 | 1532 秒 | 1.6 | 1068 MB | 3369 | 754 | 32 |
+| 10 seconds, no app opened yet | 13 seconds | | 588 MB | 2154 | | 26 |
+| 8.5 minutes | 824 seconds | 1.6 | 1073 MB | 3390 | 752 | 32 |
+| 15.7 minutes | 1532 seconds | 1.6 | 1068 MB | 3369 | 754 | 32 |
 
-后半段 15 次测量：内存 1025 至 1104 MB，文件 3336 至 3447，没有增长的趋势。打开的文件是 Linux 的描述符，不是 NT 句柄。
-8.5 分钟之前只有一次测量：第一个测量脚本出错停了。处理器时间主要是 StartHost 和 dwm：动的时候 Start 用 WARP 重画整个屏幕（13.11）。
-wininit 在第 648 秒从 7 MB 跳到 32 MB 然后不变：内核那时重写了注册表索引（一次）。没有崩溃，没有 START AGAIN；切换的时间前十轮和后十轮一样。
+15 measurements in the second half: memory 1025 to 1104 MB, files 3336 to 3447, no upward trend. Open files are Linux descriptors,
+not NT handles. Before 8.5 minutes there is only one measurement: the first measuring script failed and stopped. The processor
+time is mainly that of StartHost and dwm: while something moves, Start redraws the whole screen with WARP (13.11). wininit jumped
+from 7 MB to 32 MB at second 648 and then stayed there: the kernel rewrote the registry's index at that moment (once). No crash,
+no START AGAIN; the times for switching were the same in the first ten rounds and in the last ten.
 
-### 13.18 一个选项：让 pntgpu 不占 Android 的子进程数【只读过源码，没有试过】（2026-12-27）
+### 13.18 An option: pntgpu without using up Android's number of child processes [only read in source code, not tried] (2026-12-27)
 
-现状【代码】：每个用 GPU 的 Windows 程序各有一个 pntgpu，不是全部共用一个。Start 一个，每个这样的应用再加一个；它是内核的子进程，算进 Android 的 32 个。
+The present state [code]: every Windows program that uses the GPU has a pntgpu of its own; they do not all share one. One for
+Start, and one more for each such app; it is a child process of the kernel and counts towards Android's 32.
 
-Android 怎么数【源码：`PhantomProcessList.java`，android16-release】：
+How Android counts [source code: `PhantomProcessList.java`, android16-release]:
 
-- 逐个看应用进程的 cgroup，里面的 pid 如果 ActivityManager 自己不认识，就算“幽灵进程”。它自己启动的进程（清单里 `android:process` 的服务）不算。
-- 超过上限时先按父进程的 oom adj 排序，相同的新的在前，然后从**末尾**开始结束。我们的进程都是同一个父进程，所以最早的先被结束：会话的宿主和最初的服务。这就是为什么超过以后整个 Windows 都没了，而不是少一个应用。
+- It looks at the cgroup of each app process in turn, and a pid in it that ActivityManager itself does not know counts as a
+  "phantom process". Processes that it started itself (services with `android:process` in the manifest) do not count.
+- When the limit is exceeded, it sorts them by the oom adj of the parent process first, among equal ones the newer first, and then
+  ends them starting from the **end**. Our processes all have the same parent process, so the oldest are ended first: the
+  session's host and the first services. That is why all of Windows is gone once the limit is exceeded, and not just one app.
 
-可以这样做：
+It could be done like this:
 
-1. 应用里声明几个服务，各有自己的进程（`android:process=":gpu0"`、`":gpu1"`……），每个用 GPU 的程序用一个。
-2. 内核发一行给应用，带三个描述符（套接字、共享内存、日志）；应用绑定服务，把描述符交过去。
-3. 服务装载 pntgpu 的代码作为库。那份代码几乎不用改：它现在用全局变量，出错就 `_exit`，一个程序一个进程时这仍然是对的。
+1. Declare several services in the app, each with a process of its own (`android:process=":gpu0"`, `":gpu1"`, ...), one for each
+   program that uses the GPU.
+2. The kernel sends the app a line with three descriptors (socket, shared memory, log); the app binds the service and hands the
+   descriptors over.
+3. The service loads pntgpu's code as a library. That code hardly needs any change: it now uses global variables and calls `_exit`
+   on an error, which is still right with one process per program.
 
-代价：每个这样的进程带着 Android 的运行环境，比 pntgpu 的 25 MB 大，大多少没有量过。
+The price: each such process carries Android's runtime environment and is larger than pntgpu's 25 MB; how much larger has not been
+measured.
 
-不选的做法：
+Not chosen:
 
-- 放进应用的主进程：手机 GPU 驱动的一个错误就会结束应用和整个 Windows。
-- 所有程序共用一个 pntgpu：全局状态要改成每个程序一份，一次驱动崩溃会让所有程序同时丢失设备。
-- `isolatedProcess`：【推断】这样的进程不许打开 GPU 设备。
+- Putting it into the app's main process: one error in the phone's GPU driver would end the app and all of Windows.
+- One pntgpu shared by all programs: the global state would have to become one copy per program, and one crash of the driver would
+  make all programs lose their devices at the same time.
+- `isolatedProcess`: [inferred] such a process may not open the GPU device.
 
-决定（12 月 27 日）：现在不做。应用 0.6.1 起先引导用户解除 Android 的限制，GPU 默认关闭，内存代价没有量过。
+Decision (27 December): not done now. From 0.6.1 on the app first guides the user through lifting Android's limit; the GPU is off
+by default, and the cost in memory has not been measured.

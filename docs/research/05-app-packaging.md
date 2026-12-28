@@ -1,336 +1,415 @@
-# 05 系统文件压缩与 Android 应用外壳
+# 05 Compressing the system files, and the Android app around them
 
-代码：`crates/w10m-pack`（打包器、解包库、命令行）和 `app/`（Kotlin 应用）。输入是 `work/rootfs/core`（见 `01-image.md`）。
+**English** · [简体中文](05-app-packaging.zh-CN.md)
 
-标记：【实测】在宿主机或虚拟机上跑过；【策略】读 Android 16 的 SELinux 策略、AOSP 或官方文档得出；【推断】没有直接证据。
-虚拟机：Android 16，6 核，6 GB，4 KB 页。**它没有启用 SELinux，应用进程也没有 seccomp 过滤器**，所以沙盒结论不能在它上面证实（第 6 节逐条说明）。
+Code: `crates/w10m-pack` (packer, unpacking library, command line) and `app/` (the Kotlin app). The input is `work/rootfs/core`
+(see `01-image.md`).
 
-## 1. 结论
+Marks: [measured] run on the host or in the virtual machine; [policy] from reading Android 16's SELinux policy, AOSP or official
+documentation; [inferred] no direct evidence.
+Virtual machine: Android 16, 6 cores, 6 GB, 4 KB pages. **SELinux is not enabled on it, and app processes have no seccomp
+filter**, so conclusions about the sandbox cannot be confirmed on it (section 6 explains this point by point).
+
+## 1. Conclusions
 
 | | core |
 |---|---|
-| 原始文件 | 7549 个，2015.1 MB |
-| 包 | **430.2 MB（21.35%）** |
-| release APK | **432.3 MB**（412 MiB） |
-| 应用内首次解压（虚拟机，6 线程） | 325 s，峰值内存 1.18 GB |
-| 安装后占用 | APK 432 MB + 文件约 2.0 GB |
+| Original files | 7549, 2015.1 MB |
+| Pack | **430.2 MB (21.35%)** |
+| Release APK | **432.3 MB** (412 MiB) |
+| First unpacking inside the app (virtual machine, 6 threads) | 325 s, peak memory 1.18 GB |
+| Space used after installation | APK 432 MB + files about 2.0 GB |
 
-- 格式：自写的上下文混合（CM）编码器，加针对 PE 文件的可逆变换、内容去重、拆开 appx。比同样处理后的 LZMA2 再小 13.6%，比 `xz -9e` 小 29.8%。
-- 代价是首次解压要几分钟。改用 `--codec lzma` 则 APK 大 68 MB，解压只要几秒。目标是最小体积，所以默认用 CM。
-- 全部 7549 个文件解包后与原文件逐字节相同【实测】。
-- 应用在自己的数据目录里完成了解压、启动内核、显示画面、转发触摸和按键；用当前内核在应用内运行了 15254 原版的 `cmd.exe`【实测】。
+- Format: a context mixing (CM) coder of our own, with reversible transforms for PE files, deduplication of content, and appx
+  packages taken apart. It is another 13.6% smaller than LZMA2 after the same treatment, and 29.8% smaller than `xz -9e`.
+- The price is that the first unpacking takes several minutes. With `--codec lzma` instead, the APK is 68 MB larger and unpacking
+  takes only seconds. The goal is the smallest size, so CM is the default.
+- All 7549 files are the same as the originals byte for byte after unpacking [measured].
+- The app did the unpacking in its own data directory, started the kernel, showed the picture, and passed on touches and keys;
+  with the current kernel, the original `cmd.exe` of 15254 ran inside the app [measured].
 
-MB = 10^6 字节。
+MB = 10^6 bytes.
 
-## 2. 压缩方法比较
+## 2. Comparison of compression methods
 
-### 2.1 整个 core
+### 2.1 The whole of core
 
-宿主机 M4，机器上同时有别的负载，时间只能粗略比较。
+The host is an M4 with other load on it at the same time, so the times allow only a rough comparison.
 
-| 方法 | 大小 MB | 比例 | 压缩 | 解压 | 解压内存 |
+| Method | Size, MB | Ratio | Compression | Decompression | Memory for decompression |
 |---|---|---|---|---|---|
-| tar + `zstd -19 --long=27` | 677.0 | 33.2% | 223 s，3 线程 | 2.1 s，1 线程 | 0.14 GB |
-| tar + `zstd --ultra -22 --long=27` | 664.6 | 32.6% | 448 s，2 线程 | 2.2 s，1 线程 | 0.14 GB |
-| tar + `xz -9e` | 613.2 | 30.0% | 272 s，3 线程 | 23 s，1 线程 | 0.07 GB |
-| w10m-pack，LZMA2 | 498.2 | 24.7% | 161 s，4 线程 | 8.9 s，4 线程 | 0.58 GB |
-| **w10m-pack，CM** | **430.2** | **21.4%** | 266 s，4 线程 | 357 s，4 线程 | 0.93 GB |
+| tar + `zstd -19 --long=27` | 677.0 | 33.2% | 223 s, 3 threads | 2.1 s, 1 thread | 0.14 GB |
+| tar + `zstd --ultra -22 --long=27` | 664.6 | 32.6% | 448 s, 2 threads | 2.2 s, 1 thread | 0.14 GB |
+| tar + `xz -9e` | 613.2 | 30.0% | 272 s, 3 threads | 23 s, 1 thread | 0.07 GB |
+| w10m-pack, LZMA2 | 498.2 | 24.7% | 161 s, 4 threads | 8.9 s, 4 threads | 0.58 GB |
+| **w10m-pack, CM** | **430.2** | **21.4%** | 266 s, 4 threads | 357 s, 4 threads | 0.93 GB |
 
-full 配置用 CM：8928 个文件、2976.5 MB → **797.5 MB（26.8%）**，461 s，4 线程；APK 约 800 MB。比例较差是因为 Office 等应用自带大量已压缩的数据。这一项只打了包，没有做解包核对。
+The full profile with CM: 8928 files, 2976.5 MB → **797.5 MB (26.8%)**, 461 s, 4 threads; the APK is about 800 MB. The ratio is
+worse because Office and other apps bring a lot of data that is already compressed. This one was only packed; it was not unpacked
+and checked.
 
-CM 的压缩和解压速度基本相同，每线程约 1.5–2 MB/s。压缩时内存 1.5 GB（4 线程）。
+CM compresses and decompresses at practically the same speed, about 1.5-2 MB/s per thread. Compression uses 1.5 GB of memory (4
+threads).
 
-### 2.2 单项试验（抽样）
+### 2.2 Single experiments (on samples)
 
-| 试验 | 结果 |
+| Experiment | Result |
 |---|---|
-| 精确去重 | 只省约 2%，cab 语料 2697 → 2642 MB |
-| ARM64 代码 56.7 MB，xz -9e | 14.84 MB；加 ARM64 BCJ 14.02；加自己的变换 13.60 |
-| Thumb 代码 40.8 MB，xz -9e | 14.78 MB；加 ARM-Thumb BCJ 14.09；加自己的变换 13.78 |
-| 同样变换后 LZMA → CM（12 个上下文的版本） | ARM64 −17%，Thumb −12%，`.pri` −23%，文本 −6%，字体 −6% |
-| ARM64 与 ARM32 同名文件相邻 | 比按架构分开差 0.3%（CM）到 8%（LZMA），所以分开 |
-| 块 48 MB 换成 96 MB | 没有收益（差别 < 0.1%） |
-| CM 统计表 64 MB 换成 128 MB | −1.1% |
-| 上下文 8 个换成 12 个 | −0.2% 到 −1.0%，慢约 15–20%，没有采用 |
-| 重新压缩 PNG | 去重后共 8.7 MB，zlib 只能重现其中约 9%，没有采用 |
+| Exact deduplication | Saves only about 2%; the cab corpus went from 2697 → 2642 MB |
+| 56.7 MB of ARM64 code, xz -9e | 14.84 MB; with ARM64 BCJ 14.02; with our own transform 13.60 |
+| 40.8 MB of Thumb code, xz -9e | 14.78 MB; with ARM-Thumb BCJ 14.09; with our own transform 13.78 |
+| LZMA → CM after the same transforms (the version with 12 contexts) | ARM64 -17%, Thumb -12%, `.pri` -23%, text -6%, fonts -6% |
+| ARM64 and ARM32 files of the same name next to each other | 0.3% (CM) to 8% (LZMA) worse than separated by architecture, so they are separated |
+| Blocks of 96 MB instead of 48 MB | No gain (difference < 0.1%) |
+| CM statistics tables of 128 MB instead of 64 MB | -1.1% |
+| 12 contexts instead of 8 | -0.2% to -1.0%, about 15-20% slower, not adopted |
+| Recompressing PNG | 8.7 MB in all after deduplication, of which zlib can reproduce only about 9%; not adopted |
 
-### 2.3 已压缩的容器
+### 2.3 Containers that are already compressed
 
-- appx/appxbundle 有签名，必须逐字节还原。拆开后有 1578 MB 内容，里面大多是能和别处一起压缩的 PE 和资源。
-- 不需要 preflate 那类修正数据：流都由旧版 zlib 产生（1.2.6 之前，级别 6，每 64 KB 一次 full flush；签名文件是普通的级别 9）。
-  `zlib/` 是打了补丁的副本，能逐位重现。63 个包中带数据描述符的流全部一致【实测】。
-- 打包时逐个流验证，不能重现的原样保存：core 1.95 MB，full 31.6 MB（主要是零售演示的 Office 文档）。
+- appx/appxbundle files are signed and must be restored byte for byte. Taken apart they have 1578 MB of content, most of it PE
+  files and resources that can be compressed together with those elsewhere.
+- Correction data of the preflate kind is not needed: the streams were all produced by old versions of zlib (before 1.2.6, level
+  6, a full flush every 64 KB; the signature files are ordinary level 9). `zlib/` is a patched copy that can reproduce them bit
+  for bit. In 63 packages all streams with data descriptors match [measured].
+- Packing verifies stream by stream, and what cannot be reproduced is stored as it is: 1.95 MB for core, 31.6 MB for full (mainly
+  the Office documents of the retail demo).
 
-## 3. 格式
+## 3. Format
 
 ```
-块 0 | 块 1 | … | 索引（LZMA） | 尾部 56 字节：索引位置、大小、SHA-256、"W10MPAK1"
+block 0 | block 1 | ... | index (LZMA) | trailer of 56 bytes: position and size of the index, SHA-256, "W10MPAK1"
 ```
 
-- **块**：最多 48 MB 原始数据，互相独立，可以并行解压。core 有 45 块。每块存 SHA-256。
-- **内容**：去重后的单位。文件或者是一个内容，或者由“包的骨架 + 各成员”拼成。
-- **索引**：路径（保留大小写）、大小、CRC-32、Windows 属性、统一的修改时间。core 的索引 107 KB。
-- **PE 变换**（只依据文件头，不额外存数据，大小不变）：ARM64 的 BL/ADRP 和 Thumb 的 BL 改为绝对地址并按大端排列；指令字段重排；`.pdata`、`.reloc` 做差分。
-- **CM**：8 个哈希上下文（按数据种类选择）、长短两个匹配模型、三个混合网络。只用加减乘除和 fma，不用数学库，因此各平台结果相同。
-  NEON 与普通代码两条路径产生的包完全相同【实测】。
-- 同样的输入产生同样的包，与线程数无关【实测】。
+- **Blocks**: at most 48 MB of original data each, independent of each other, so they can be unpacked in parallel. core has 45
+  blocks. A SHA-256 is stored for each block.
+- **Contents**: the units after deduplication. A file is either one content, or is put together from "the skeleton of the
+  package + its members".
+- **Index**: paths (with their case kept), sizes, CRC-32, Windows attributes, one modification time for all. The index of core is
+  107 KB.
+- **PE transform** (relies only on the file headers, stores no extra data, does not change the size): the BL/ADRP of ARM64 and the
+  BL of Thumb are changed to absolute addresses and arranged as big-endian; instruction fields are reordered; `.pdata` and
+  `.reloc` are delta coded.
+- **CM**: 8 hashed contexts (chosen by the kind of data), two match models, one long and one short, and three mixing networks. It
+  uses only addition, subtraction, multiplication, division and fma, and no maths library, so the result is the same on every
+  platform. The two code paths, NEON and ordinary code, produce exactly the same pack [measured].
+- The same input gives the same pack, whatever the number of threads [measured].
 
-### 安装过程
+### The installation
 
-1. 全部写到 `<目录>.part`，日志 `.journal` 记录已完成的块和包；每次记录前 `syncfs`。
-2. 中断后再运行会接着做【实测，应用内强制停止后恢复】。
-3. 完成后重命名为正式目录，`.w10m-image` 记录镜像标识。标识相同则立即返回。
-4. 新版应用带来另一个镜像时只换改过的文件（`--update`），首次启动没有完成时恢复原样（`--repair`），见第 7 节。
+1. Everything is written to `<directory>.part`, and the log `.journal` records the blocks and packages that are done; `syncfs`
+   comes before every record.
+2. If it is interrupted, the next run carries on from there [measured, resumed after a forced stop inside the app].
+3. When it is complete, the directory is renamed to its final name, and `.w10m-image` records the identifier of the image. If the
+   identifier is the same, it returns at once.
+4. When a new version of the app brings another image, only the files that changed are replaced (`--update`); if the first start
+   did not complete, the original state is restored (`--repair`); see section 7.
 
-- 线程数 = min(核数, 可用内存的 60% ÷ 每线程约 200 MB)。
-- 开始前检查剩余空间。
-- 属性写入 `user.nt.attributes`，与 PocketNT 一致；`--attributes` 接收镜像工具写出的 `attributes.tsv`（路径相对 C: 盘根目录，306 项）；表里有镜像中不存在的路径时报错停止。
-- `security.tsv` 与 `c/` 一起打包，解压后在 `files/windows/security.tsv`。
+- Number of threads = min(cores, 60% of available memory ÷ about 200 MB per thread).
+- The free space is checked before it begins.
+- Attributes are written to `user.nt.attributes`, as PocketNT does; `--attributes` takes the `attributes.tsv` written by the image
+  tool (paths relative to the root of the C: drive, 306 entries); if the table has a path that is not in the image, it stops with
+  an error.
+- `security.tsv` is packed together with `c/`, and is at `files/windows/security.tsv` after unpacking.
 
-## 4. 应用沙盒：结论与依据
+## 4. The app sandbox: conclusions and their basis
 
-| 问题 | 结论 | 依据 |
+| Question | Conclusion | Basis |
 |---|---|---|
-| 从哪里执行自带的程序 | 只能从 `nativeLibraryDir`，文件名须为 `lib*.so`，并且要解压到磁盘（`useLegacyPackaging = true`） | 【策略】`apk_data_file` 有 `execute_no_trans`，`app_data_file` 没有 |
-| 映射数据目录中的 PE 代码 | 允许 | 【策略】`untrusted_app_all app_data_file:file { map execute }` |
-| 修改过的文件页再变为可执行 | 禁止（`execmod`）。要改的页换成匿名内存 | 【策略】targetSdk ≥ 29 没有这条规则，≤ 28 有 |
-| 匿名可执行内存、JIT | 允许 | 【策略】`appdomain self:process execmem` |
-| 进程间共享内存 | memfd，可写、可执行、可通过套接字传递 | 【策略】`appdomain_tmpfs { read write map execute }` |
-| 系统调用 | 过滤器作用于 zygote 产生的进程，子进程继承。`seccomp`、`clone3`、`userfaultfd`、`membarrier` 在公共允许表中；`mount`、`chroot`、`setuid`、`clock_settime` 等被禁止，触发 SIGSYS | 【策略】bionic 的 SECCOMP 表 |
-| 子进程数 | **全系统合计 32 个**，超出的被 SIGKILL | 【实测】见下 |
-| 后台 | 前台服务，类型 `specialUse`。`dataSync` 和 `mediaProcessing` 限时 6 小时 | 【实测】系统参数 21600000 ms；熄屏并回到桌面后解压继续 |
-| 16 KB 页设备 | 不能支持。Windows 要求 4 KB 粒度，兼容模式只解决 ELF 对齐 | 前半【策略】；“兼容模式不改变 mmap 粒度”是【推断】 |
-| APK 大小 | 432 MB 远低于 ZIP32 的 4 GB 界限；应用商店的限制与自用无关 | 界限本身没有测试 |
-| 读取 APK 内的包 | `openFd()` 给出 APK 路径、偏移、长度，解包器直接读，不先复制 | 【实测】前提是 `noCompress` |
+| Where the programs that come with the app can be executed from | Only from `nativeLibraryDir`, the file names must be `lib*.so`, and they must be extracted to disk (`useLegacyPackaging = true`) | [policy] `apk_data_file` has `execute_no_trans`, `app_data_file` does not |
+| Mapping PE code from the data directory | Allowed | [policy] `untrusted_app_all app_data_file:file { map execute }` |
+| Making a modified file page executable again | Forbidden (`execmod`). Pages that have to be changed are replaced by anonymous memory | [policy] targetSdk ≥ 29 does not have this rule, ≤ 28 does |
+| Anonymous executable memory, JIT | Allowed | [policy] `appdomain self:process execmem` |
+| Memory shared between processes | memfd; can be writable, executable, and passed over a socket | [policy] `appdomain_tmpfs { read write map execute }` |
+| System calls | The filter applies to processes that come from the zygote, and child processes inherit it. `seccomp`, `clone3`, `userfaultfd`, `membarrier` are in the common allow list; `mount`, `chroot`, `setuid`, `clock_settime` and others are forbidden and raise SIGSYS | [policy] bionic's SECCOMP tables |
+| Number of child processes | **32 in total for the whole system**; those beyond are killed with SIGKILL | [measured] see below |
+| Background | A foreground service of type `specialUse`. `dataSync` and `mediaProcessing` are limited to 6 hours | [measured] system parameter 21600000 ms; unpacking goes on after the screen is turned off and after going back to the home screen |
+| Devices with 16 KB pages | Cannot be supported. Windows requires a granularity of 4 KB, and the compatibility mode only solves the alignment of ELF files | The first half [policy]; "the compatibility mode does not change the granularity of mmap" is [inferred] |
+| Size of the APK | 432 MB is far below the 4 GB limit of ZIP32; the limits of app stores do not matter for one's own use | The limit itself has not been tested |
+| Reading the pack inside the APK | `openFd()` gives the path of the APK, the offset and the length, and the unpacker reads it directly, without copying it first | [measured] provided that `noCompress` is set |
 
-### 两个参考项目的多进程做法
+### How the two reference projects handle many processes
 
 | | PocketNT | iDroid |
 |---|---|---|
-| 客体进程 | 一个 Windows 进程对应一个 Linux 子进程，自带一份内核 | iOS 进程同样是应用的子进程，数量上百 |
-| 产生方式 | 会话开始时、装过滤器和建线程之前先留一个 zygote，由它 fork 再 exec | 引导用户解除 32 个的限制，不解除就无法运行 |
-| 应用组件 | 一个前台服务 | 前台服务加一个独立的 `:watch` 进程 |
+| Guest processes | One Linux child process for each Windows process, each with its own copy of the kernel | iOS processes are child processes of the app too, over a hundred of them |
+| How they are created | At the start of the session, before installing the filter and creating threads, a zygote is set aside, which forks and then execs | Leads the user to lift the limit of 32; it cannot run without that |
+| App components | One foreground service | A foreground service and a separate `:watch` process |
 | targetSdk | 36 | 37 |
 
-这里沿用 PocketNT 的方式。把 Windows 进程放进 `android:process` 声明的组件里可以绕开子进程计数，但每个都带一份 ART，且地址空间布局不受控制，所以不采用【推断】。
+PocketNT's way is kept here. Putting Windows processes into components declared with `android:process` would get around the count
+of child processes, but each would carry its own ART, and the layout of the address space would be out of our control, so it is
+not used [inferred].
 
-### 子进程限制
+### The limit on child processes
 
-用 `app/probe` 在应用内启动 40 个子进程【实测】：
+With `app/probe`, 40 child processes were started inside the app [measured]:
 
-- 系统一次杀掉 9 个，剩 32 个；**被杀的包括最早的会话主进程**，整个 Windows 随之结束。应用显示了原因。
-- 每个 Windows 进程是一个子进程，另加会话主进程、zygote、GPU、声音。`01-image.md` 记录 core 有 51 个自动启动服务，合并进程后仍可能接近 32。
-- 解除方法：开发者选项“停止限制子进程”（Disable child process restrictions，Android 16 的设置中有），或
-  `adb shell settings put global settings_enable_monitor_phantom_procs false`。设置后 41 个全部存活【实测】。
-- 应用检测限制是否还在（读法取自 iDroid），在解压和失败画面上给出开发者选项的入口。
-- 内核应尽量让服务共用 svchost 来控制数量；没有可靠的办法保证主进程和 zygote 不先被杀。
+- The system killed 9 at once, leaving 32; **those killed included the session's main process, which is the oldest**, and all of
+  Windows ended with it. The app showed the reason.
+- Every Windows process is a child process; then there are the session's main process, the zygote, the GPU and sound.
+  `01-image.md` records that core has 51 services that start automatically; even with processes merged, it may still come close to
+  32.
+- How to lift it: the developer option "Disable child process restrictions" (present in the settings of Android 16), or
+  `adb shell settings put global settings_enable_monitor_phantom_procs false`. With this set, all 41 survived [measured].
+- The app detects whether the limit is still there (the way of reading it is taken from iDroid), and offers a way to the developer
+  options on the screens for unpacking and failure.
+- The kernel should let services share svchost as far as possible to keep the number down; there is no reliable way to make sure
+  that the main process and the zygote are not killed first.
 
-其它观察【实测】：子进程与应用同在 cgroup `/apps/uid_X/pid_Y`，强制停止应用时一起结束；子进程的 `oom_score_adj` 停在启动时的 0。
+Other observations [measured]: child processes are in the same cgroup as the app, `/apps/uid_X/pid_Y`, and end together with it
+when the app is force-stopped; the `oom_score_adj` of the child processes stays at 0, the value at their start.
 
 ### targetSdk
 
-选 **36**，minSdk 31。
+The choice is **36**, with minSdk 31.
 
-- 28 会放开 `execve` 和 `execmod`，但 PocketNT 的做法不需要它们，而低 targetSdk 会带来安装警告，也可能被以后的系统拒绝。
-- 36 起返回键必须用 `OnBackInvokedCallback`，已处理。
+- 28 would open up `execve` and `execmod`, but PocketNT's approach does not need them, and a low targetSdk brings a warning at
+  installation and may be refused by later systems.
+- From 36 on, the back key must use `OnBackInvokedCallback`; this has been dealt with.
 
-### PE 文件的对齐
+### Alignment of PE files
 
-内核若要直接映射文件，文件对齐必须是 4 KB【实测，core】：
+If the kernel is to map files directly, their file alignment must be 4 KB [measured, core]:
 
-| | 文件对齐 0x1000 | 0x200 |
+| | File alignment 0x1000 | 0x200 |
 |---|---|---|
-| ARM32 | 1617 个，570 MB | 47 个，34 MB |
-| ARM64 | 606 个，111 MB | **1690 个，853 MB** |
+| ARM32 | 1617 files, 570 MB | 47 files, 34 MB |
+| ARM64 | 606 files, 111 MB | **1690 files, 853 MB** |
 
-PocketNT 对 0x200 的文件另存一份按页对齐的副本（`<root>.images`）。全部用到时多占约 0.9 GB。
+For files with 0x200, PocketNT keeps another copy aligned to pages (`<root>.images`). If all of them are used, this takes about
+0.9 GB more.
 
-## 5. 应用骨架
+## 5. The skeleton of the app
 
-| 文件 | 内容 |
+| File | Content |
 |---|---|
-| `Session.kt` | 状态：解压 → 启动 → 运行 / 失败 |
-| `Windows.kt` | 解包器与内核进程、日志、清理残留进程 |
-| `Link.kt` | PocketNT 会话协议（抽象套接字、memfd 帧、文本行） |
-| `Screen.kt` | SurfaceView；把帧中变化的部分交给 `crates/w10m-screen` 画；触摸 |
-| `MainActivity.kt` | 进度、错误与重试、日志浮层、返回键（发送 `VK_BROWSER_BACK`） |
-| `SessionService.kt` | 前台服务；通知里说明正在解压、恢复、更新，或 Windows 正在设置自己（这时没有“关机”按钮） |
+| `Session.kt` | States: unpacking → starting → running / failed |
+| `Windows.kt` | The unpacker and the kernel process, logs, cleaning up leftover processes |
+| `Link.kt` | PocketNT's session protocol (abstract socket, memfd frames, lines of text) |
+| `Screen.kt` | SurfaceView; hands the changed part of a frame to `crates/w10m-screen` to draw; touch |
+| `MainActivity.kt` | Progress, errors and retry, log overlay, back key (sends `VK_BROWSER_BACK`) |
+| `SessionService.kt` | Foreground service; the notification says that it is unpacking, restoring or updating, or that Windows is setting itself up (there is no "Turn off" button then) |
 
-无第三方 Java 依赖。内核文件名沿用 `libpocketnt.so`、`libpntgpu.so`、`libpntsound.so`，因为内核按这些名字寻找同伴。
+There are no third-party Java dependencies. The kernel's file names are still `libpocketnt.so`, `libpntgpu.so`, `libpntsound.so`,
+because the kernel looks for its companions by these names.
 
 ```
-# 1. 打包。发布的包（0.6 起）都用 --codec lzma，不写就是 cm：小 13%，但在手机上解包慢得多
+# 1. Pack. All released packs (from 0.6 on) use --codec lzma; without it the codec is cm: 13% smaller, but much slower to unpack on a phone
 cargo build --release --manifest-path crates/w10m-pack/Cargo.toml
 crates/w10m-pack/target/release/w10m-pack pack work/rootfs/core work/pack/core.w10p --codec lzma --skip report.json,attributes.tsv,absent.tsv,security.tsv --attributes work/rootfs/core/attributes.tsv
 
-# 2. 构建（解包器由 Gradle 调用 cargo 构建）
+# 2. Build (Gradle calls cargo to build the unpacker)
 cd app
-export ANDROID_HOME=<SDK 所在目录>
+export ANDROID_HOME=<directory of the SDK>
 JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew assembleDebug assembleRelease
-#    -Pw10m.pack=<包>        默认 work/pack/core.w10p
-#    -Pw10m.kernel=<目录>    默认 work/build/kernel，内含 pocketnt、pntgpu
-#    -Pw10m.suffix=.dev      另一个应用标识，可与正式的同时安装
-#    -Pw10m.build=<目录>     另一个构建目录（再加 --project-cache-dir，两个人可以同时构建）
+#    -Pw10m.pack=<pack>          default work/pack/core.w10p
+#    -Pw10m.kernel=<directory>   default work/build/kernel, containing pocketnt and pntgpu
+#    -Pw10m.suffix=.dev          another application id, can be installed beside the official one
+#    -Pw10m.build=<directory>    another build directory (with --project-cache-dir as well, two people can build at the same time)
 
-# 3. 安装；开发时可指定内核就绪后启动的程序（仅 debug 版）
+# 3. Install; for development, a program to start once the kernel is ready can be named (debug version only)
 adb install -r app/build/outputs/apk/debug/WinDroid-debug.apk
 adb shell run-as run.w10m.app sh -c 'echo cmd.exe > files/start'
 adb shell run-as run.w10m.app cat files/kernel.log
 ```
 
-其它命令：`w10m-pack unpack | verify | info [--files]`；测试 `cargo test --release`；小镜像用 `--sample 32`。
+Other commands: `w10m-pack unpack | verify | info [--files]`; tests: `cargo test --release`; for a small image use `--sample 32`.
 
-`app/probe/build.sh screen` 构建另一个替身：它用会话协议发送测试图，并记录收到的输入。用它核对了颜色、行宽、位置、触摸坐标和按键，都正确【实测】。
+`app/probe/build.sh screen` builds another stand-in: it sends a test picture over the session protocol and records the input it
+receives. With it, colours, stride, position, touch coordinates and keys were checked, and all are correct [measured].
 
-**虚拟机的 GPU 有一个错误**：用硬件画布画大位图时，会从早若干页处取图，画面水平错开。先前看到早 4096 字节，
-改为固定 1440×2560 后又看到早 8192 字节，所以“多加一行”的规避办法不可靠，已经去掉。
-现在应用用 CPU 把帧 1:1 复制到固定 1440×2560 的缓冲，由系统合成器放大到视图，四周留黑；用测试图核对了颜色、分界、留黑和触摸坐标【实测】。
-别的代码若在虚拟机里看到同样的错位，先怀疑硬件画布。
+**The virtual machine's GPU has a bug**: when a large bitmap is drawn with a hardware canvas, the picture is fetched from several
+pages too early and appears shifted sideways. At first it was seen to be 4096 bytes early, and after changing to a fixed 1440×2560
+it was 8192 bytes early, so the workaround of "adding one more row" is not reliable and has been removed.
+The app now copies the frame 1:1 with the CPU into a buffer of fixed size, 1440×2560, and the system's compositor scales it up to
+the view, with black around it; colours, edges, the black borders and touch coordinates were checked with the test picture
+[measured].
+If other code shows the same shift in the virtual machine, suspect the hardware canvas first.
 
-**每帧的开销**（虚拟机，1440×2560，内核每秒报告 60 次变化，release 编译的本机库）【实测】：
+**The cost of each frame** (virtual machine, 1440×2560, the kernel reports 60 changes per second, native library compiled for
+release) [measured]:
 
-| 做法 | 整幅变化 | 400×300 变化 |
+| Method | Whole frame changes | 400×300 changes |
 |---|---|---|
-| 原来：`copyPixels` 到 Bitmap，再用软件画布加颜色矩阵画 | 6.3–8.6 ms | 同左，总是整幅 |
-| 现在：`ANativeWindow_lock` 带脏矩形，NEON 换红蓝，按 `d` 行只复制变化的部分 | 平均 0.7–1.3 ms，最多 3.8 ms | 0.06–0.19 ms |
+| Before: `copyPixels` to a Bitmap, then drawn with a software canvas and a colour matrix | 6.3-8.6 ms | The same as on the left, always the whole frame |
+| Now: `ANativeWindow_lock` with a dirty rectangle, NEON swaps red and blue, only the changed part is copied, as the `d` line says | 0.7-1.3 ms on average, 3.8 ms at most | 0.06-0.19 ms |
 
-- 等待空闲缓冲另需 40–50 ms，两种做法相同：这台虚拟机的显示固定为 20 Hz（`dumpsys SurfaceFlinger --latency` 报告周期 50 ms），所以画面最多每秒 20 帧，60 fps 在这里测不出来。来得比显示快的变化合并成一次。
-- 每帧约 1 ms，不需要共享 `AHardwareBuffer`。
-- 查看：`adb shell setprop log.tag.W10M.frames DEBUG`，日志每 2 秒一行。
+- Waiting for a free buffer takes another 40-50 ms, the same for both methods: the display of this virtual machine is fixed at 20
+  Hz (`dumpsys SurfaceFlinger --latency` reports a period of 50 ms), so the picture has at most 20 frames per second, and 60 fps
+  cannot be measured here. Changes that come faster than the display are merged into one.
+- At about 1 ms per frame, a shared `AHardwareBuffer` is not needed.
+- To look at it: `adb shell setprop log.tag.W10M.frames DEBUG`; the log gets a line every 2 seconds.
 
-应用启动时总是完整开机（`--boot`）；`files/start` 里的程序在开机之外另外启动，供开发用。
+When the app starts, it always does a complete boot (`--boot`); the program in `files/start` is started in addition to the boot,
+for development.
 
-**在应用内开机**（2026-12-26，虚拟机，SELinux 关闭，子进程限制保持默认）【实测】：
+**Booting inside the app** (2026-12-26, virtual machine, SELinux off, the limit on child processes left at its default)
+[measured]:
 
-| 项目 | 结果 |
+| Item | Result |
 |---|---|
-| 首次启动 | LZMA 测试包，解压 7547 个文件用 7.4 秒（CM 包约 6 分钟），随后自动开机 |
-| 服务 | 25 个运行，没有自动服务缺席，约 6 秒后稳定 |
-| 三个门 | `WNF_OS_CRITICAL_BOOT_SERVICES_READY`、`WNF_UMGR_SIHOST_READY`、`WNF_DEVM_PROVISIONING_COMPLETE` 都由系统发布 |
-| 进程数 | 首次开机采样到最多 23 个（含应用自己），没有被系统杀掉的 |
-| 沙盒特有的失败 | 只看到一处：监听 135 端口被拒绝，没有看到后果 |
-| dwm | 首次测试以 0x88980003 退出，与 adb shell 下相同。换上修复后的内核、补回 HWRPanel.dll、屏幕固定为 1440×2560 后，装入 131 个模块和 win32kbase.sys，停在“没有显示器” |
+| First start | LZMA test pack, 7547 files unpacked in 7.4 seconds (about 6 minutes for a CM pack), then it booted by itself |
+| Services | 25 running, no automatic service missing, stable after about 6 seconds |
+| The three gates | `WNF_OS_CRITICAL_BOOT_SERVICES_READY`, `WNF_UMGR_SIHOST_READY`, `WNF_DEVM_PROVISIONING_COMPLETE` were all published by the system |
+| Number of processes | At most 23 in the samples taken during the first boot (including the app itself); none was killed by the system |
+| Failures peculiar to the sandbox | Only one seen: listening on port 135 was refused; no consequence was seen |
+| dwm | In the first test it exited with 0x88980003, the same as under adb shell. With the repaired kernel, HWRPanel.dll put back and the screen fixed at 1440×2560, it loaded 131 modules and win32kbase.sys and stopped at "no display" |
 
 
-## 6. 还没有证实的
+## 6. What is not confirmed yet
 
-必须在开启 SELinux 的真机上确认。`app/probe` 就是为此写的：它代替内核运行，把每一项的结果写进日志。
+These must be confirmed on a real phone with SELinux enabled. `app/probe` was written for this: it runs in place of the kernel and
+writes the result of each item to the log.
 
 ```
 app/probe/build.sh && cd app && gradle installDebug -Pw10m.kernel=work/build/probe
 ```
 
-| 项目 | 虚拟机结果 | 为什么不算数 |
+| Item | Result in the virtual machine | Why it does not count |
 |---|---|---|
-| 从 `nativeLibraryDir` 执行 | 可以 | SELinux 关闭 |
-| 映射数据目录中的代码、匿名可执行内存、memfd 双映射 | 可以 | 同上 |
-| `execmod`、执行数据目录中的文件 | **可以，真机应当失败** | 同上 |
-| 内核用到的系统调用 | 可以 | 没有 seccomp 过滤器。`futex_waitv` 不在公共允许表中，不要使用 |
-| `user.nt.attributes` 扩展属性 | 可以 | 真机可能使用 f2fs |
+| Executing from `nativeLibraryDir` | Works | SELinux is off |
+| Mapping code from the data directory, anonymous executable memory, double mapping of a memfd | Works | As above |
+| `execmod`, executing files in the data directory | **Works; on a real phone it should fail** | As above |
+| The system calls that the kernel uses | Work | There is no seccomp filter. `futex_waitv` is not in the common allow list; do not use it |
+| The extended attribute `user.nt.attributes` | Works | A real phone may use f2fs |
 
-PocketNT 声称在免 root 真机上工作，用的是同一组机制，这是间接证据。
+PocketNT claims to work on real phones without root, using the same set of mechanisms; this is indirect evidence.
 
-另外：
+Also:
 
-- 解压时间没有在真机上测过。每线程受内存延迟限制，大小核混用时可能明显慢于虚拟机的 325 s【推断】。发热降频也没有测。
-- 多点触摸用 `T` 行发送（格式见 `08-input.md`），在虚拟机里用原始事件注入两根手指核对过【实测】。
-- 显示速度只在 20 Hz 的虚拟机里测过，真机上 60 Hz 时的等待时间没有测。
-- Android 17 的策略没有检查。
+- The unpacking time has not been measured on a real phone. Each thread is limited by memory latency, and with big and small cores
+  mixed it may be clearly slower than the virtual machine's 325 s [inferred]. Throttling from heat has not been measured either.
+- Multi-touch is sent with `T` lines (for the format see `08-input.md`); it was checked in the virtual machine by injecting two
+  fingers as raw events [measured].
+- The display speed has only been measured in the virtual machine with its 20 Hz; the waiting time at 60 Hz on a real phone has
+  not been measured.
+- The policy of Android 17 has not been looked at.
 
-## 7. 没有完成的首次启动，与系统更新
+## 7. A first start that did not complete, and system updates
 
-两件事都由解包器做，应用在每次开机前运行它，并显示它说的内容。
+Both are done by the unpacker. The app runs it before every boot and shows what it says.
 
-### 7.1 事实
+### 7.1 Facts
 
-在已开过机的盘上，用包的索引逐个文件对照【实测】：
+Compared file by file, using the pack's index, on drives that had been booted [measured]:
 
-- Windows **没有改写任何一个包里的文件**。它新建约 200 个文件（89 MB，大部分是应用框架和数据库），删掉 31 个（在 `C:\Data\ProgramData` 下，安装应用时用过的）。
-- 被删的 31 个文件在 `C:\ProgramData` 下各有一份相同的，所以恢复它们不需要解压。
-- 注册表的改动全在 `POCKETNT.JOURNAL`。它按路径记录操作，每次启动时叠加在 hive 上，因此换掉 hive 后它仍然有效。
-- 首次启动的日志与 hive 重叠很少：SYSTEM 中 21 个值、SOFTWARE 中 33 个值在两边都有，其中 9 个内容相同，不是真的改动。
-  用两个相隔 5 小时的镜像比较，镜像改了 886 个值，与日志冲突的只有 1 个。
-- 重新生成账户时引导密钥随之改变（`01-image.md` 第 6 节）。日志和 SAM、SECURITY 的内容都用旧密钥加密：只换 SYSTEM 而不保留旧密钥，lsass 起来后系统就反复重启，到不了外壳【实测】。
+- Windows **has not rewritten a single file that is in the pack**. It creates about 200 files (89 MB, mostly app frameworks and
+  databases) and deletes 31 (under `C:\Data\ProgramData`, used when the apps were installed).
+- Each of the 31 deleted files has an identical copy under `C:\ProgramData`, so restoring them needs no unpacking.
+- All changes to the registry are in `POCKETNT.JOURNAL`. It records operations by path and is laid over the hives at every start,
+  so it remains valid after the hives are replaced.
+- The journal of the first start overlaps very little with the hives: 21 values in SYSTEM and 33 values in SOFTWARE are on both
+  sides, and 9 of them have the same content, so they are not real changes. Comparing two images made 5 hours apart, the image
+  changed 886 values, and only 1 conflicted with the journal.
+- When the accounts are generated anew, the boot key changes with them (`01-image.md`, section 6). The journal and the contents of
+  SAM and SECURITY are encrypted with the old key: if only SYSTEM is replaced and the old key is not kept, the system restarts
+  over and over once lsass is up, and never reaches the shell [measured].
 
-### 7.2 系统自己的更新方式，以及为什么不用
+### 7.2 The system's own way of updating, and why it is not used
 
-真机更新时由另一套系统（UpdateOS）把新组件写进 `C:` 和 hive，`C:\Data` 不动；下次启动由 `DataMigrationManager.exe` 依次运行迁移程序，
-它们登记在 `DataMigrationFramework\MigratorManifests`【静态，读字符串】。
+When a real phone updates, another system (UpdateOS) writes the new components into `C:` and the hives, and `C:\Data` is not
+touched; at the next start `DataMigrationManager.exe` runs the migration programs one after another, which are registered in
+`DataMigrationFramework\MigratorManifests` [static, from reading strings].
 
-这里不用它：UpdateOS 和组件服务栈不在盘上，core 连管理器和 `Windows\Migrators` 也没有；而且它是为两个 Windows 版本之间的升级准备的。
-我们的更新永远是同一个 15254，只是取舍和配置变了。但采用它的结果：**更新改过的系统内容以新的为准，其余保持原样，`C:\Data` 不动。**
+It is not used here: UpdateOS and the component servicing stack are not on the drive, and core does not even have the manager or
+`Windows\Migrators`; besides, it is meant for upgrades between two versions of Windows.
+Our updates are always the same 15254, and only the selection and the configuration change. But its outcome is adopted: **for
+system content that the update changed, the new one counts; everything else stays as it is; `C:\Data` is not touched.**
 
-### 7.3 规则：三方比较
+### 7.3 The rule: a three-way comparison
 
-“旧”是当前盘所用的包（安装时把它的索引存为 `.w10m-index`），“新”是应用带来的包，“现”是盘上的文件。
+"Old" is the pack that the present drive was made from (its index is stored as `.w10m-index` at installation), "new" is the pack
+that the app brings, "present" is the file on the drive.
 
-| 旧 → 新 | 盘上的文件 | 结果 |
+| Old → new | The file on the drive | Result |
 |---|---|---|
-| 没有变 | 任何情况，包括被 Windows 删掉 | 不碰 |
-| 变了或新增 | 与旧的相同，或不在 | 换成新的 |
-| 变了或新增 | 被 Windows 改过，或是它自己建的同名文件 | `C:\Data`、`C:\Users` 下留现有的，其它地方换成新的 |
-| 去掉了 | 与旧的相同 | 删除 |
-| 去掉了 | 被 Windows 改过 | 留着 |
-| 去掉了一个应用的文件夹（里面有 `AppxManifest.xml`，不在 `C:\Data`、`C:\Users` 下） | 任何情况 | 整个删除，连同 Windows 放进去的 `microsoft.system.package.metadata`：只要清单还在，Windows 就认为应用还在。应用数据库里的登记不会因此去掉 |
+| Unchanged | Any case, including deleted by Windows | Not touched |
+| Changed or added | The same as the old one, or not there | Replaced by the new one |
+| Changed or added | Changed by Windows, or a file of the same name that it created itself | Under `C:\Data` and `C:\Users` the existing one is kept, elsewhere it is replaced by the new one |
+| Removed | The same as the old one | Deleted |
+| Removed | Changed by Windows | Kept |
+| The folder of an app was removed (it contains `AppxManifest.xml` and is not under `C:\Data` or `C:\Users`) | Any case | Deleted entirely, together with the `microsoft.system.package.metadata` that Windows put in it: as long as the manifest is there, Windows thinks that the app is still there. The entry in the app database does not go away with it |
 
-Windows 自己建的文件不在任何一个包里，所以总是留下。用户数据因此不需要按目录列出来，名单也不会过时。
+Files that Windows created itself are in no pack, so they are always kept. User data therefore does not have to be listed by
+directory, and no list can go out of date.
 
-例外，总是留现有的：
+Exceptions, where the existing one is always kept:
 
-- `config\SAM` 和 `config\SECURITY`，以及引导密钥。密钥在 SYSTEM 的四个键的类名里，新旧不同时，把旧的写进日志。
-- 日志里装载过的 hive（`Data\Users\DefApps\NTUSER.DAT` 等）。内核凭文件头、大小和时间认出它们，换掉文件，其中的用户设置就不再生效。
+- `config\SAM` and `config\SECURITY`, and the boot key. The key is in the class names of four keys in SYSTEM; when the old and the
+  new differ, the old one is written into the journal.
+- Hives that the journal has loaded (`Data\Users\DefApps\NTUSER.DAT` and others). The kernel recognises them by file header, size
+  and time; if the file is replaced, the user settings in it no longer take effect.
 
-**注册表**：hive 换成新的，日志留下，只去掉这些记录：值在新旧 hive 中不同，并且日志写的与旧 hive 相同（不是真的改动），或者在 `Services` 下（启动方式由镜像决定，手机上没有修改它的界面）。
-其它冲突以日志为准，用户的设置不会丢。
-所以镜像里改的 HKLM 值会到达已经在用的盘，不需要另外的名单或版本号，内核也不用参与。
+**The registry**: the hives are replaced by the new ones and the journal is kept; only these records are removed from it: where
+the value differs between the old and new hives and the journal wrote the same as the old hive (not a real change), or where it is
+under `Services` (the image decides how services start, and the phone has no interface to change that).
+In other conflicts the journal counts, so the user's settings are not lost.
+HKLM values changed in the image therefore reach drives that are already in use, without another list or version number, and the
+kernel has no part in it.
 
-**到不了已经在用的盘的**：
+**What does not reach a drive already in use**:
 
-- **HKCU 的值**：用户的 hive（`NTUSER.DAT`、`UsrClass.dat`）在日志里装载过，总是留现有的。镜像改了里面的值，只有新盘才有。目前没有这样的需要。
-- **新的预装应用、框架**：文件会到，但不会自动登记，见下面“应用数据库”。
+- **HKCU values**: the user's hives (`NTUSER.DAT`, `UsrClass.dat`) have been loaded in the journal, so the existing ones are
+  always kept. If the image changes a value in them, only new drives have it. There is no such need at present.
+- **New preinstalled apps and frameworks**: the files arrive, but they are not registered automatically; see "App database" below.
 
-更新要重新产生的：
+What has to be produced anew after an update:
 
-- `c.images`：内核按 inode 和 ctime 核对，换过的文件会自动重做。
-- 按“时间 + 大小”判断的缓存（字体等）：换过的文件时间改为更新的时间，不再用包的统一时间。
-- 应用数据库：框架、应用包或 `provxml` 改变后，已安装的手机不会自动重新登记，因为 `PhoneProvisioner\ColdBootDone` 已置位。**未解决**。
+- `c.images`: the kernel checks by inode and ctime, so replaced files are redone automatically.
+- Caches that go by "time + size" (fonts and others): replaced files get the time of the update as their time, no longer the
+  pack's one time for all.
+- App database: after a change of frameworks, app packages or `provxml`, a phone that is already installed does not register them
+  again automatically, because `PhoneProvisioner\ColdBootDone` is already set. **Open**.
 
-### 7.4 修复
+### 7.4 Repair
 
-首次启动被中断时，盘恢复到包的状态。条件只写在一处（`Windows.kt` 的 `firstStart`），现在是“有 `POCKETNT.JOURNAL` 而没有 `POCKETNT.SETUP`”。
-之后 `AppPreInstaller.exe` 还要装几分钟应用，那时用户可能已经在向导里做了设置，所以整盘恢复只用于这个条件，装应用中途被杀另行处理，**未解决**。
-因此 `POCKETNT.SETUP` 应当留在现在的时刻，应用装完另用一个标记。若把它推迟到装完应用，装应用时被杀就会丢掉用户在向导里的设置。
-内核在应用装完时写下 `POCKETNT.APPS`；在那之前应用算作“正在设置”（`settingUp`）：持有唤醒锁，通知请用户不要结束应用。标记一直不来时，最多等 10 分钟。
+When the first start is interrupted, the drive is restored to the state of the pack. The condition is written in one place only
+(`firstStart` in `Windows.kt`); at present it is "there is a `POCKETNT.JOURNAL` but no `POCKETNT.SETUP`".
+After that, `AppPreInstaller.exe` goes on installing apps for several minutes, and by then the user may already have made settings
+in the wizard; so restoring the whole drive is used only for this condition, and being killed while apps are installed is to be
+handled separately, **open**.
+`POCKETNT.SETUP` should therefore stay at its present moment, and another mark is used for when the apps are installed. If it were
+put off until the apps are installed, being killed while they are installed would lose the settings that the user made in the
+wizard.
+The kernel writes `POCKETNT.APPS` when the apps have been installed; until then the app counts as "being set up" (`settingUp`): it
+holds a wake lock, and the notification asks the user not to end the app. If the mark never comes, it waits 10 minutes at most.
 
-1. 读一遍所有文件，比较大小和 CRC-32。不用修改时间判断：程序可以改它。
-2. 不在包里的都删除；缺的和不同的先从盘上内容相同的完好文件复制，没有的才解压所在的块。
+1. Read all files once and compare size and CRC-32. The modification time is not used for this: programs can change it.
+2. Delete everything that is not in the pack; what is missing or different is first copied from an intact file on the drive with
+   the same content, and only if there is none is the block it is in unpacked.
 
-没有 `.w10m-index` 的旧安装遇到新的包时也这样处理。
+An old installation without `.w10m-index` that meets a new pack is treated the same way.
 
-### 7.5 中断
+### 7.5 Interruptions
 
-新文件先放在 `<目录>.part`，盘保持原样。全部写完并落盘后写下 `.commit` 清单，然后才改名、删除。此后中断的话，下次运行先把清单做完，不需要包。
-内核只在解包器成功结束后启动，所以看不到一半的状态。
+New files are first put in `<directory>.part`, and the drive stays as it is. When everything has been written and has reached the
+disk, the list `.commit` is written, and only then are files renamed and deleted. If it is interrupted after that, the next run
+first completes the list, without needing the pack.
+The kernel starts only after the unpacker has ended successfully, so it never sees a half-finished state.
 
-### 7.6 实测
+### 7.6 Measurements
 
-虚拟机，6 核，应用内完整开机，包为当前镜像（7550 个文件，2.02 GB）。文件多在页缓存里，冷读没有测。
+Virtual machine, 6 cores, complete boot inside the app, the pack is the current image (7550 files, 2.02 GB). Most of the files
+were in the page cache; cold reads were not measured.
 
-| 情况 | 结果 |
+| Case | Result |
 |---|---|
-| 首次开机约 5 秒后强制停止，再打开 | 识别出来；删除 196 项，不需要解压任何块，1.1 秒；随后正常开机到向导 |
-| 同上，另外删掉一个字体（CM 包），恢复中途再强制停止一次 | 再打开后做完：复制 31 个文件，解压 1 块（从头解），26 秒 |
-| 更新到另一个镜像（CM 包）：SYSTEM、SOFTWARE、SAM、SECURITY 和引导密钥不同，多一个、少一个文件 | 解压 2 块，18.5 秒。向导停在更新前的那一页，用户的文件和 `HKLM\SOFTWARE` 中的值都在，SAM 和 SECURITY 未动 |
-| 更新回来，3 秒时强制停止 | 再打开后做完，18.6 秒，用户的文件还在 |
-| 通知 | 设置期间没有“关机”按钮；到时间后在后台自动换成平常的通知 |
+| Force-stopped about 5 seconds into the first boot, then opened again | Recognised; 196 items deleted, no block had to be unpacked, 1.1 seconds; then a normal boot to the wizard |
+| The same, and a font deleted as well (CM pack), and force-stopped once more in the middle of the restoring | Completed after opening it again: 31 files copied, 1 block unpacked (decoded from its beginning), 26 seconds |
+| Update to another image (CM pack): SYSTEM, SOFTWARE, SAM, SECURITY and the boot key differ, one file more, one file fewer | 2 blocks unpacked, 18.5 seconds. The wizard was at the page where it was before the update, the user's file and the value in `HKLM\SOFTWARE` were still there, SAM and SECURITY were not touched |
+| Update back again, force-stopped at 3 seconds | Completed after opening it again, 18.6 seconds, the user's file was still there |
+| Notification | No "Turn off" button during the setup; when the time was up, it changed to the usual notification by itself in the background |
 
-2026-12-27，另一台虚拟机，4 核，用解包器和内核，不经过应用。从 0.6 的包更新到服务分组不同的镜像（只有 SYSTEM 和 SOFTWARE 两个文件不同），逐个文件比较 SHA-256：
+2026-12-27, another virtual machine, 4 cores, with the unpacker and the kernel, without the app. Updates from the 0.6 pack to an
+image with a different grouping of services (only the two files SYSTEM and SOFTWARE differ), comparing the SHA-256 file by file:
 
-| 情况 | 结果 |
+| Case | Result |
 |---|---|
-| 首次启动和装应用都已完成的盘，停在向导 | 2.2 秒。新的分组生效，133 个包、91 个应用都在，没有新的拒绝 |
-| 已进入 Start 的盘（调试盘），更新前用 `reg` 把 `ActivateTimeout` 改成 25000 | 2.5 秒。这个值仍是 25000（镜像是 40000）；新的 `EmAckTimout` 和分组都到了；磁贴还在，七个系统应用都能打开 |
-| 在 0.05 到 1.7 秒之间的 8 个时刻各用 SIGKILL 结束一次；同一个盘连续结束 15 次；在 `.commit` 清单已写好、文件还没换时结束 3 次 | 再运行一次后，17402 个文件都与没有中断的更新相同 |
-| 只剩 15 MB 空间 | 解包器拒绝：`not enough space: 15 MB are free, 134 MB are needed`，盘一个字节也没有变；有空间后再运行，结果相同。应用会显示这句话，不启动 Windows【代码，没有在应用里试】 |
+| A drive on which the first start and the installation of the apps were complete, stopped at the wizard | 2.2 seconds. The new grouping took effect, all 133 packages and 91 apps were there, no new refusals |
+| A drive that had reached Start (a debugging drive), on which `ActivateTimeout` had been changed to 25000 with `reg` before the update | 2.5 seconds. The value was still 25000 (40000 in the image); the new `EmAckTimout` and the grouping had both arrived; the tiles were still there, and all seven system apps could be opened |
+| Ended with SIGKILL once at each of 8 moments between 0.05 and 1.7 seconds; the same drive ended 15 times in a row; ended 3 times when the `.commit` list had been written and the files not yet replaced | After one more run, all 17402 files were the same as in an update without interruption |
+| Only 15 MB of space left | The unpacker refused: `not enough space: 15 MB are free, 134 MB are needed`, and not one byte of the drive had changed; run again with space available, the result was the same. The app shows this sentence and does not start Windows [code, not tried in the app] |
 
-没有测：真机；应用包或框架改变的更新；在应用里更新已进入 Start 的盘；Android 因内存不足结束应用（只测了强制停止）。
+Not tested: a real phone; an update that changes app packages or frameworks; updating in the app a drive that has reached Start;
+Android ending the app for lack of memory (only a forced stop was tested).

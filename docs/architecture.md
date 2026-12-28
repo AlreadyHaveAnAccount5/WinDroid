@@ -1,6 +1,6 @@
 # Architecture
 
-An overview. The reasons, measurements and open questions are in the Chinese notes: [DESIGN.md](DESIGN.md) and [research/](research),
+An overview. The reasons, measurements and open questions are in the notes: [DESIGN.md](DESIGN.md) and [research/](research),
 whose numbers are given in brackets here.
 
 ## The idea

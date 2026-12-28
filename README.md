@@ -19,9 +19,6 @@
 
 ---
 
-> **Thanks to [PocketNT](https://github.com/everettjf/PocketNT) by Everett.** WinDroid's kernel is a modified version of it.
-> Without PocketNT there would be no WinDroid.
-
 WinDroid starts the ARM64 edition of Windows 10 Mobile (build 10.0.15254) on an Android phone: from the first service to
 Start, Settings and apps. Microsoft's programs run unchanged and directly on the phone's processor. What is replaced is the
 part below them: a user-mode NT kernel, derived from [PocketNT](https://github.com/everettjf/PocketNT), answers their system
@@ -29,6 +26,9 @@ calls from inside the app's sandbox.
 
 > **Work in progress, for study.** Expect rough edges. This repository and the APKs built from it contain **no Microsoft
 > software**: you need the files of Windows 10 Mobile yourself, see [The Windows image](docs/windows-image.md).
+>
+> **Thanks to [PocketNT](https://github.com/everettjf/PocketNT) by Everett.** WinDroid's kernel is a modified version of it.
+> Without PocketNT there would be no WinDroid.
 
 ## Demo
 
@@ -67,9 +67,6 @@ calls from inside the app's sandbox.
 Excel, Photos, Word and others). Windows asks for their licence, only the Store hands it out, and WinDroid does not get around
 that. Telephony, SMS and Bluetooth are not goals. [KNOWN-ISSUES.md](KNOWN-ISSUES.md) has the whole list.
 
-**Where it was tested:** Android 12 and 16 in virtual machines, regularly. On real phones hardly at all yet: a Galaxy S26 with
-Android 17 reaches Start. Reports are welcome.
-
 ## How it works
 
 Windows 10 Mobile and Android phones share the arm64 architecture, so only the kernel has to be replaced.
@@ -93,7 +90,7 @@ Windows 10 Mobile and Android phones share the arm64 architecture, so only the k
 - **Microsoft's shell.** The status bar, the navigation bar and Start belong to `dwm.exe` in this Windows, so that runs as it is.
 - **Devices.** Screen, touch, speaker, camera and battery of the phone are described to Windows as its own devices.
 
-[docs/architecture.md](docs/architecture.md) goes through the parts. The research behind it is in Chinese:
+[docs/architecture.md](docs/architecture.md) goes through the parts. The reasons and the research behind it are in
 [docs/DESIGN.md](docs/DESIGN.md) and [docs/research](docs/research).
 
 ## Requirements
@@ -136,15 +133,13 @@ See [SECURITY.md](SECURITY.md).
 | [`provision/`](provision) | tools that record a first start | C, shell |
 | [`scripts/`](scripts) | signing, checks | shell |
 
-Names such as `w10m` and `run.w10m.app` are from the time before the project was called WinDroid.
-
 ## Documentation
 
 - [Building](docs/building.md): the kernel, the app, signing, GitHub Actions
 - [The Windows image](docs/windows-image.md): what is needed, and how the pack is made
 - [Architecture](docs/architecture.md): how the parts work together
 - [Known issues](KNOWN-ISSUES.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-- [Design](docs/DESIGN.md) and [research notes](docs/research) (in Chinese)
+- [Design](docs/DESIGN.md) and [research notes](docs/research), in English and in Chinese (`*.zh-CN.md`)
 
 ## Thanks
 

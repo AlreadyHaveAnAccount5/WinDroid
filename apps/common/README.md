@@ -1,28 +1,34 @@
-# 工具包：给 WinDroid 写自己的小应用
+# Toolkit: writing your own small apps for WinDroid
 
-一个应用 = 一个文件夹 `apps/<名字>/`，里面有 `app.json`、`main.xaml`、`main.cpp`。ARM64 原生，一个进程，没有运行库，
-只用镜像元数据（`Windows.WinMD`）里公开的 WinRT 接口。不需要 Windows SDK，用 Homebrew 的 clang 22 和 lld 22。
+**English** · [简体中文](README.zh-CN.md)
+
+An app = a folder `apps/<name>/` with `app.json`, `main.xaml` and `main.cpp` in it. Native ARM64, one process, no runtime library,
+only the WinRT interfaces that are public in the image's metadata (`Windows.WinMD`). No Windows SDK is needed; clang 22 and lld 22
+from Homebrew are used.
 
 ```
-python3 apps/build.py                 # 全部（不含 app.json 里写了 "test": true 的测试程序）；或 build.py calculator
-python3 apps/build.py --where calculator 12345     # 日志里 “+12345” 是哪一行
+python3 apps/build.py                 # all (without the test programs, which have "test": true in app.json); or build.py calculator
+python3 apps/build.py --where calculator 12345     # which line "+12345" in the log is
 ```
-结果在 `work/apps/out/packages/<包名>/`，可以直接登记。
+The result is in `work/apps/out/packages/<package name>/` and can be registered directly.
 
-## 最小的应用
+## The smallest app
 
-`app.json`（`product` 是自己新生成的 GUID；`icon` 是 100×100 上的几个图形，见 `icon.py` 开头；改了程序要加大 `version`，否则不会重新登记）：
+`app.json` (`product` is a GUID you generate yourself; `icon` is a few shapes on 100×100, see the beginning of `icon.py`; raise
+`version` when the program has changed, otherwise it is not registered again):
 ```json
-{ "name": "W10M.Hello", "exe": "hello.exe", "version": "1.0.0", "title": ["Hello+", "你好+"], "about": ["A greeting", "问候"],
+{ "name": "W10M.Hello", "exe": "hello", "version": "1.0.0", "title": ["Hello+", "你好+"], "about": ["A greeting", "问候"],
   "product": "…", "icon": [["ring", 50, 50, 30, 8]] }
 ```
-`title`、`about` 是 `[英文, 中文]`，写进 `resources.pri`（`pri.py`），应用列表按 Windows 的语言显示。
-可选：`capabilities`（如 `"picturesLibrary"`）、`devices`（`"webcam"`、`"microphone"`）、`protocols`、`types`（文件关联，`{"name": "text", "title": ["Text", "文本"], "ends": [".txt"]}`）、`dlls`
-（`KernelBase.dll`、`combase.dll` 以外要链接的 DLL；导入库由 `build.py` 从镜像里的 DLL 生成）。
+`title` and `about` are `[English, Chinese]`. They are written into `resources.pri` (`pri.py`), and the app list shows the one for
+Windows' language. Optional: `capabilities` (such as `"picturesLibrary"`), `devices` (`"webcam"`, `"microphone"`), `protocols`,
+`types` (file associations, `{"name": "text", "title": ["Text", "文本"], "ends": [".txt"]}`), `dlls` (DLLs to link other than
+`KernelBase.dll` and `combase.dll`; `build.py` makes the import libraries from the DLLs in the image).
 
-`main.xaml` 是一个元素，不写命名空间；`[[Hello|你好]]` 按 Windows 的语言取其一。它变成 `xaml.gen.h` 里的 `xaml_main`。
+`main.xaml` is one element, without namespaces; `[[Hello|你好]]` takes one of the two according to Windows' language. It becomes
+`xaml_main` in `xaml.gen.h`.
 
-`main.cpp`：
+`main.cpp`:
 ```cpp
 #include "app.hpp"
 #include "xaml.gen.h"
@@ -33,56 +39,74 @@ struct Hello : App {
         on(p.find<IButtonBase>(u"more"), &IButtonBase::add_Click, [this] { ++count; write(p.find<ITextBlock>(u"text"), Text::of(count)); });
         return p;
     }
-    void keep() override { store.put(u"count", count); }   // 离开、挂起时调用；进程随时可能被结束
+    void keep() override { store.put(u"count", count); }   // called on leaving and on suspension; the process can be ended at any time
 };
 APP(Hello)
 ```
 
-## 要知道的几件事
+## Things to know
 
-| 想做的 | 写法 |
+| To do this | Write |
 |---|---|
-| 调用接口 | `auto r = ask(对象, &I接口::方法, 参数…)`：对象是别的接口也行，会自动 QueryInterface；失败写日志并返回空值 |
-| 只设置，不要结果 | `set(对象, &I接口::put_X, 值)` |
-| 静态接口、新对象 | `statics<I接口>(u"类名")`、`create<I接口>(u"类名")` |
-| 事件 | `on(对象, &I接口::add_X, [this] {…})`，或者接收两个参数的 lambda |
-| 异步 | 在返回 `Job<>` 的函数里 `auto r = co_await ask(…Async…)`，`if (r) r.value`；从普通函数里调用写 `f().leave()` |
-| 字符串 | `Text`（传给接口时用 `.h`）；`tr(u"English", u"中文")` |
-| 状态、文件 | `store.get/put`；`own_folder()`；`files.hpp` 的 `read_file`、`write_file` |
-| 问用户 | `co_await question(…)`、`message(…)`、`choice(问题, 一, 二, 取消)`（返回 1、2、0）。它们会先等页面出现、先收起键盘 |
-| 等一会儿 | `co_await Pause{300}`；反复调用用 `every(毫秒, f)` |
-| 打开文件 | 重写 `open(IVectorView<IStorageItem*>*)`；已经开着、又从开始屏幕打开时调用 `again()` |
-| 回到原处 | `returning` 为真：上次是被系统结束的，或离开不到 10 分钟 |
-| 长按 | `held(元素, f)`、`menu_on_hold(元素)`，单击处理里先问 `was_held()`。XAML 自己的 `Holding` 在这里不来 |
-| 返回键 | 重写 `back()`，处理了就返回 `true` |
+| Call an interface | `auto r = ask(object, &IInterface::method, arguments…)`: the object may also be another interface, QueryInterface happens by itself; a failure is logged and returns an empty value |
+| Only set something, without a result | `set(object, &IInterface::put_X, value)` |
+| Static interfaces, new objects | `statics<IInterface>(u"class name")`, `create<IInterface>(u"class name")` |
+| Events | `on(object, &IInterface::add_X, [this] {…})`, or a lambda that takes the two arguments |
+| Asynchronous calls | in a function that returns `Job<>`: `auto r = co_await ask(…Async…)`, `if (r) r.value`; to call it from an ordinary function write `f().leave()` |
+| Strings | `Text` (use `.h` to pass it to an interface); `tr(u"English", u"中文")` |
+| State, files | `store.get/put`; `own_folder()`; `read_file` and `write_file` of `files.hpp` |
+| Ask the user | `co_await question(…)`, `message(…)`, `choice(question, one, two, cancel)` (returns 1, 2, 0). They first wait for the page to appear and put the keyboard away |
+| Wait a while | `co_await Pause{300}`; for repeated calls `every(milliseconds, f)` |
+| Open files | override `open(IVectorView<IStorageItem*>*)`; when the app is already open and is opened from Start again, `again()` is called |
+| Return to the same place | `returning` is true: the system ended the app last time, or it was left less than 10 minutes ago |
+| Long press | `held(element, f)`, `menu_on_hold(element)`; ask `was_held()` first in the click handler. XAML's own `Holding` does not arrive here |
+| Back key | override `back()`, return `true` if you handled it |
 
-- **用到的接口名要在源文件里出现**：`winmd.py` 只生成源文件提到的那些类型。提示“类型不完整”时，写出那个接口的名字就行。
-  查一个类型：`python3 -I apps/common/winmd.py <镜像>/Windows/System32/WinMetadata/Windows.WinMD IMediaCapture`。
-- 协程的参数按值传；不要用带捕获的 lambda 做协程，它的捕获会先消失。
-- 页面已经避开状态栏、导航键和键盘，不必自己算。
-- **第一屏要快**：从点开到第一屏出现大约超过 10 秒，Windows 就结束应用。费时的事放在 `co_await Shown()` 之后。
-- **重要的状态当场保存**：Android 或内核随时可能直接结束进程，不一定先挂起。按一下就变的状态，按完就调用 `save()`。
-- 文本框获得焦点时，模板把内容换成浅色主题；要改它的颜色，在 `TextBox.Resources` 里用 `{StaticResource …}`，不用 `{ThemeResource …}`。
-- 大量中文要指定 `Microsoft YaHei UI`：默认的 Segoe UI 没有汉字，逐段找替代字体很慢（12.4 万字 8–11 秒，指定后 0.75 秒）。
-- 时区不要用 Windows 的：镜像里的数据是 2018 年的。`apps/clock/cities.py` 用编译机器的数据生成规则。
-- 日志：`say(u"…")`。写进应用文件夹的 `log.txt`（`LocalState`），失败的调用也在里面，形式是 `[app] 80070005 at +12345`。
+- **The names of the interfaces you use have to appear in the source file**: `winmd.py` generates only the types that the source
+  files mention. When the compiler reports an incomplete type, it is enough to write the name of that interface.
+  To look up a type: `python3 -I apps/common/winmd.py <image>/Windows/System32/WinMetadata/Windows.WinMD IMediaCapture`.
+- Pass the arguments of coroutines by value; do not use a lambda with captures as a coroutine, its captures disappear first.
+- The page already keeps clear of the status bar, the navigation keys and the keyboard; there is no need to calculate that
+  yourself.
+- **The first screen must be fast**: if it takes more than about 10 seconds from the tap to the first screen, Windows ends the
+  app. Put slow work after `co_await Shown()`.
+- **Save important state at once**: Android or the kernel can end the process directly at any time, not necessarily after
+  suspending it. For state that changes with a tap, call `save()` right after the tap.
+- When a text box gets the focus, its template switches the content to the light theme; to change its colours, use
+  `{StaticResource …}` in `TextBox.Resources`, not `{ThemeResource …}`.
+- Specify `Microsoft YaHei UI` for large amounts of Chinese: the default Segoe UI has no Chinese characters, and finding a
+  substitute font piece by piece is slow (124,000 characters 8–11 seconds, 0.75 seconds with the font specified).
+- Do not use Windows' time zones: the data in the image is from 2018. `apps/clock/cities.py` generates the rules from the data of
+  the build machine.
+- Log: `say(u"…")`. It goes to `log.txt` in the app's folder (`LocalState`); failed calls are in there too, in the form
+  `[app] 80070005 at +12345`.
 
-## 在设备上试
+## Trying it on a device
 
-`TURN=landscape apps/build.py <名字>` 生成横屏的包，用来看布局；横屏时触摸坐标没有跟着转，不能用它试操作。
-把 `work/apps/out/packages/<包名>` 复制到盘上的 `C:\Programs\W10M`，以手机用户运行 `setup.exe <包名>` 登记，再从应用列表点开。日志是应用文件夹里的 `log.txt`。
-首次设置（oobe）还在前面时，什么都打不开。新的语言要在“设置 > 时间和语言 > 语言”里加；直接写注册表，应用不会跟着变。
+`TURN=landscape apps/build.py <name>` makes a landscape package, for looking at the layout; in landscape the touch coordinates are
+not turned with it, so it cannot be used to try out operation.
+Copy `work/apps/out/packages/<package name>` to `C:\Programs\W10M` on the drive, run `setup.exe <package name>` as the phone's
+user to register it, then open it from the app list. The log is `log.txt` in the app's folder.
+While the first setup (oobe) is still in front, nothing can be opened. A new language has to be added in "Settings > Time &
+language > Language"; if you write the registry directly, the apps do not change with it.
 
-## 服务和交付
+## Service and delivery
 
-`apps/setup`（setup.exe）是 Windows 服务 W10MApps：登记 `C:\Programs\W10M` 里的应用，让卸载写进盘里，补上丢失的系统应用（docs/research/11-apps.md 第 3 节）。
-作为手机用户运行时：`setup.exe update` 登记新的和版本变了的；`setup.exe W10M.X` 只登记这一个；`setup.exe windows` 检查 Windows 自己的十个应用。
-它写进内核日志的行以 `[debug] [apps]` 开头。`ChecksApps`（在 `w10m-service.toml`）只能和 1.3.0 及以后的 setup.exe 一起用，否则内核永远不写 `POCKETNT.APPS`。
+`apps/setup` (setup.exe) is the Windows service W10MApps: it registers the apps in `C:\Programs\W10M`, gets uninstalls written to
+the drive, and restores lost system apps (docs/research/11-apps.md section 3).
+Run as the phone's user: `setup.exe update` registers those that are new or have another version; `setup.exe W10M.X` registers
+only this one; `setup.exe windows` checks Windows' own ten apps.
+The lines it writes into the kernel's log begin with `[debug] [apps]`. `ChecksApps` (in `w10m-service.toml`) can only be used
+together with setup.exe 1.3.0 and later; otherwise the kernel never writes `POCKETNT.APPS`.
 
-登记时 Windows 两分钟不回答（只在一个盘上见过，11-apps.md 3.5）：等待期间给正在等的 pocketnt 进程发 `SIGUSR2`，内核会把它各线程的调用栈写进日志。
-同一个盘上绝不能有两个会话：注册表日志会出现空洞，以后的改动全部丢失。
+If Windows does not answer for two minutes during registration (seen on one drive only, 11-apps.md 3.5): during the wait, send
+`SIGUSR2` to the pocketnt process that is waiting, and the kernel writes the call stacks of its threads into the log.
+There must never be two sessions on the same drive: the registry journal gets holes, and all later changes are lost.
 
-`python3 apps/image.py --browser`：把 `work/apps/out/packages` 里的文件复制到 `work/build/w10m-apps`，并写好 `w10m-service.toml`、`w10m-apps.toml`（文件的校验和、默认应用）。
-它不构建。只有那里的文件算交付；加 `--same`（和 `GDIR`、`DEV`）比较盘上的文件是不是交付的那些。
+`python3 apps/image.py --browser`: copies the files in `work/apps/out/packages` to `work/build/w10m-apps` and writes
+`w10m-service.toml` and `w10m-apps.toml` (checksums of the files, default apps).
+It does not build. Only the files there count as delivered; with `--same` (and `GDIR`, `DEV`) it compares whether the files on the
+drive are the delivered ones.
 
-`apps/probe`（测试程序，不进镜像）：看定时通知何时出现、手指按住时来哪些事件。
+`apps/probe` (a test program, not in the image): shows when scheduled notifications appear, and which events arrive while a finger
+is held down.

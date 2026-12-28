@@ -1,259 +1,340 @@
-# 10 Wi-Fi：让 Windows 显示并使用 Android 的网络
+# 10 Wi-Fi: letting Windows show and use Android's network
 
-状态（2026-12-27）：
+**English** · [简体中文](10-wifi.zh-CN.md)
 
-| 步 | 内容 | 状态 |
+State (2026-12-27):
+
+| Step | Content | State |
 |---|---|---|
-| 1 | 一块总在的“以太网”网卡，Wcmsvc 自动启动：应用知道有连接 | 已合入 |
-| 2 | “能上网”以 Android 的判断为准（第 7 节） | 已合入：内核、App、镜像的两个设置 |
-| 3 | Wi-Fi 网卡：Windows 自己的 Wi-Fi 页面、磁贴、状态栏图标显示 Android 当前的 Wi-Fi | 内核和 App 已合入；镜像里 WlanSvc 仍然禁用，和第 4 步一起打开，所以现在的版本里没有 Wi-Fi 网卡 |
-| 4 | 在 Windows 的页面里选另一个网络、开关、断开、忘记：打开 Android 的 Wi-Fi 面板（第 9 节） | 做好并试过，还没有合入内核和 App；镜像的部分是 `profiles/wifi.toml`，还没有被引用 |
-| 5 | 服务的进程意外结束以后很快重新启动（第 10 节） | 做好并试过，还没有合入镜像 |
+| 1 | An "Ethernet" adapter that is always there, Wcmsvc started automatically: apps know that there is a connection | Merged |
+| 2 | Android's judgement decides whether "the Internet can be reached" (section 7) | Merged: kernel, app, the two settings of the image |
+| 3 | A Wi-Fi adapter: Windows' own Wi-Fi page, tile and status bar icon show Android's current Wi-Fi | Kernel and app are merged; in the image WlanSvc is still disabled and will be turned on together with step 4, so the present version has no Wi-Fi adapter |
+| 4 | Choosing another network, on/off, disconnecting, forgetting in Windows' page: opens Android's Wi-Fi panel (section 9) | Built and tried, not merged into the kernel and the app yet; the image's part is `profiles/wifi.toml`, which nothing refers to yet |
+| 5 | Service processes are restarted quickly after ending unexpectedly (section 10) | Built and tried, not merged into the image yet |
 
-标记：【实测】在 VM 里运行过；【静态】由反汇编或符号得出；【推断】没有直接证据。
-**范围**：Android 16 虚拟机，没有真的 Wi-Fi；网络由测试时写入的行（第 3 节）给出。**App 的两个类（`Internet.kt`、`Wifi.kt`）装在一个测试包里，在 Android 12 的 VM 上运行过；没有在 App 里、也没有在真手机上试过。**
+Marks: [measured] was run in the VM; [static] comes from disassembly or symbols; [inferred] has no direct evidence.
+**Scope**: an Android 16 virtual machine without real Wi-Fi; the network is given by the lines written during a test (section 3).
+**The app's two classes (`Internet.kt`, `Wifi.kt`) were put into a test package and run in an Android 12 VM; they have not been
+tried in the app, nor on a real phone.**
 
-## 1. 原因
+## 1. The cause
 
-在真手机上“连接不了 Wi-Fi”，其实是两件事：
+"Cannot connect to Wi-Fi" on a real phone is really two things:
 
-1. **能上网，但 Windows 不知道。** 套接字一直可用，但应用问的是 `Windows.Networking.Connectivity`，它的连接列表来自 Wcmsvc；镜像禁用了这个服务。
-   于是 `GetInternetConnectionProfile` 返回空，应用（例如“获取帮助”）说“请连接互联网”。【实测】
-   Wcmsvc 本来也起不来：内核没有 NDIS 的 WMI 事件，它以代码 4200 结束。补上以后它要设成自动启动，因为没有谁会按需启动它，而 64 位 WinHTTP 和 WebView 都要它在运行。【实测】
-2. **没有无线网卡。** WlanSvc 和 nativewifip 都被禁用，Wi-Fi 页面是空的。【实测】
+1. **The Internet can be reached, but Windows does not know it.** Sockets have always worked, but apps ask
+   `Windows.Networking.Connectivity`, whose list of connections comes from Wcmsvc; the image disables this service. So
+   `GetInternetConnectionProfile` returns nothing, and apps (Get Help, for example) say "Connect to the internet". [measured]
+   Wcmsvc could not have started anyway: the kernel had no WMI events of NDIS, and it ended with code 4200. With those added, it
+   has to be set to start automatically, because nobody starts it on demand, while 64-bit WinHTTP and WebView both need it to be
+   running. [measured]
+2. **There is no wireless adapter.** WlanSvc and nativewifip are both disabled, and the Wi-Fi page is empty. [measured]
 
-## 2. 做法
+## 2. The approach
 
-不带 root 的 Android 应用不能自己加入网络，也不需要：手机已经在网里。所以 Windows 的 WLAN 服务、页面、磁贴全部用原来的，只在它们**下面**接一个网卡：
+An Android app without root cannot join a network by itself, and it does not need to: the phone is already in the network. So
+Windows' WLAN service, pages and tiles are all used as they are, and only an adapter is attached **below** them:
 
 ```
-设置页、磁贴、状态栏
-  Wcmsvc（选哪个连接、是否能上网） ← WlanSvc（wlansvc / wlanmsm / wlansec） ← pntwifi.dll（我们的，请它加入）
-        ↓ \\.\NDIS、\Device\{GUID}            ↓ \\.\NativeWiFiP\{GUID}
-  内核 src/nt/ndis.cpp                      内核 src/nt/wifi.cpp            ← App 的 “W …” 行（Wifi.kt）
+Settings page, tile, status bar
+  Wcmsvc (which connection to use, is the Internet reachable) ← WlanSvc (wlansvc / wlanmsm / wlansec) ← pntwifi.dll (ours, asks it to join)
+        ↓ \\.\NDIS, \Device\{GUID}            ↓ \\.\NativeWiFiP\{GUID}
+  kernel src/nt/ndis.cpp                    kernel src/nt/wifi.cpp          ← the app's "W …" lines (Wifi.kt)
 ```
 
-| 部分 | 做什么 |
+| Part | What it does |
 |---|---|
-| `src/nt/ndis.cpp` | 列出网卡、介质类型、连接状态。代替 ndis.sys |
-| `src/nt/wifi.cpp` | nwifi.sys 对 WlanSvc 的接口：能力、扫描结果、加入、断开、开关、信号。代替驱动 |
-| `src/nt/nsi.cpp`、`pnp.cpp`、`wmi.cpp` | 两块网卡：以太网和 Wi-Fi；同一时间只有一块接通：Android 在 Wi-Fi 里而且 WlanSvc 已经加入时是 Wi-Fi，其他时候是以太网 |
-| `driver/wifi/`（`pntwifi.dll`，7 KB） | 一个服务，见第 4 节 |
-| `Wifi.kt` | 读 Android 的 Wi-Fi，写成一行给内核 |
+| `src/nt/ndis.cpp` | Lists the adapters, medium type, connection state. Takes the place of ndis.sys |
+| `src/nt/wifi.cpp` | The interface of nwifi.sys to WlanSvc: capabilities, scan results, joining, disconnecting, on/off, signal. Takes the place of the driver |
+| `src/nt/nsi.cpp`, `pnp.cpp`, `wmi.cpp` | Two adapters: Ethernet and Wi-Fi. Only one is connected at a time: Wi-Fi when Android is on Wi-Fi and WlanSvc has joined, Ethernet at all other times |
+| `driver/wifi/` (`pntwifi.dll`, 7 KB) | A service, see section 4 |
+| `Wifi.kt` | Reads Android's Wi-Fi and writes it as one line for the kernel |
 
-微软的文件都没有改。
+None of Microsoft's files was changed.
 
-**没有这些服务的盘**（例如用以前的镜像做的）没有 Wi-Fi 网卡，一切照旧走那块“以太网”。会话的第一个程序看 `WlanSvc` 和 `pntwifi` 在不在、有没有禁用，并替整个会话决定（`wifi_init`）。
-否则新内核配旧盘时，Wi-Fi 网卡是接通的，而没有 WlanSvc 替它说话，Wcmsvc 就告诉应用“没有连接”：测试 `nlm` 五次都这样失败，改正后通过。【实测】
+**A drive without these services** (made from an earlier image, for example) has no Wi-Fi adapter, and everything goes through the
+"Ethernet" one as before. The first program of the session looks whether `WlanSvc` and `pntwifi` are there and not disabled, and
+decides for the whole session (`wifi_init`). Otherwise, with a new kernel on an old drive, the Wi-Fi adapter would be connected
+but without a WlanSvc to speak for it, and Wcmsvc would tell apps "no connection": the test `nlm` failed this way all five times,
+and passes since the correction. [measured]
 
-驱动的文件 `\\.\NativeWiFiP` 只有服务和管理员能打开。否则任何应用都能读到网络名，或断开网卡。
+Only services and administrators can open the driver's file `\\.\NativeWiFiP`. Otherwise any app could read the network name or
+disconnect the adapter.
 
-## 3. App 与内核之间的行
+## 3. The lines between the app and the kernel
 
-| 行 | 方向 | 含义 |
+| Line | Direction | Meaning |
 |---|---|---|
-| `W <开 0/1> {<正在用 0/1> <安全 0 无/1 密码/2 账户> <dBm> <MHz> <名字，十六进制>}…` | App → 内核 | 周围的网络，正在用的在最前 |
-| `W look` | 内核 → App | 有人在看 Wi-Fi 列表，可以扫描了 |
-| `W panel` | 内核 → App | 用户在 Windows 里选了另一个网络、动了开关、断开或忘记了网络：打开 Android 的 Wi-Fi 面板（第 9 节） |
-| `W back` | App → 内核 | 用户从面板回来了；或者面板没有打开（App 不在前面、Windows 正在关机） |
+| `W <on 0/1> {<in use 0/1> <security 0 none/1 password/2 account> <dBm> <MHz> <name, hexadecimal>}…` | App → kernel | The networks nearby, the one in use first |
+| `W look` | Kernel → app | Someone is looking at the Wi-Fi list, it may scan now |
+| `W panel` | Kernel → app | The user has chosen another network in Windows, moved the switch, disconnected or forgotten a network: open Android's Wi-Fi panel (section 9) |
+| `W back` | App → kernel | The user has come back from the panel; or the panel was not opened (the app is not in front, Windows is shutting down) |
 
-隐私：
+Privacy:
 
-- 名字不写进内核日志，也不写进 logcat。在 16 份内核日志里查过（原文、UTF-16、十六进制），没有测试用的网络名。【实测】
-- **接入点的地址（BSSID）不交给 Windows**，因为它能说明手机在哪里。内核由名字算出一个本地地址（`02:…`）。
-- App 不知道频率时写 -1（没有权限时可能这样），内核就用 2437 MHz。
-- 密码不经过这里：给 Windows 的配置文件里写的是占位的字（`known to Android`）。
-- 只合入第 3 步、没有第 9 节时，Windows 会问密码，而这个密码没有用。试着输入一个编造的密码以后，在日志和盘上改过的 81 个文件里都找不到它，也找不到那个网络的配置文件。【实测】
+- Names are not written to the kernel log, nor to logcat. 16 kernel logs were searched (as text, UTF-16, hexadecimal), and the
+  name of the test network was not in them. [measured]
+- **The address of the access point (BSSID) is not given to Windows**, because it can tell where the phone is. The kernel computes
+  a local address from the name (`02:…`).
+- When the app does not know the frequency it writes -1 (which can happen without the permission), and the kernel then uses 2437
+  MHz.
+- Passwords do not pass through here: the profile given to Windows contains placeholder text (`known to Android`).
+- With only step 3 merged and without section 9, Windows asks for a password, and that password is of no use. After an invented
+  password was typed in as a trial, it was not found in the logs, nor in the 81 files changed on the drive, and neither was a
+  profile for that network. [measured]
 
-**位置权限**：Android 只把网络名给有“精确位置”权限的应用；有 `NEARBY_WIFI_DEVICES` 也一样要【Android 文档】。只在用户打开 Windows 的 Wi-Fi 页面时才问，并先说明用途。
-没有权限时，网络在 Windows 里叫 “Wi-Fi”，照样显示已连接、能上网。【实测：用不带名字的行】
-“没有权限时 Android 仍给出加密类型和信号强度”是【推断】。
+**Location permission**: Android gives network names only to apps with the "precise location" permission; having
+`NEARBY_WIFI_DEVICES` does not change that [Android documentation]. The app asks for it only when the user opens Windows' Wi-Fi
+page, and first explains what it is for. Without the permission the network is called "Wi-Fi" in Windows, and it is still shown as
+connected and the Internet can be reached. [measured: with lines without a name] "Without the permission Android still gives the
+type of encryption and the signal strength" is [inferred].
 
-怎么知道有人在看：WlanSvc 自己只在启动时（2–3 次）、打开操作中心时（1 次）、打开 Wi-Fi 页面时（2 次）扫描。【实测】`SystemSettings.Phone.exe` 在运行且没有被冻结时的扫描，才发 `W look`。
+How we know that someone is looking: WlanSvc by itself scans only at startup (2–3 times), when Action Center is opened (1 time)
+and when the Wi-Fi page is opened (2 times). [measured] `W look` is sent only for a scan that takes place while
+`SystemSettings.Phone.exe` is running and not frozen.
 
-## 4. pntwifi：为什么要一个自己的服务
+## 4. pntwifi: why a service of our own is needed
 
-Windows 只会自动加入它有密码的网络；而密码在 Android 那里，不应该让用户再输一次。所以要有人代替用户点“连接”。
+Windows joins by itself only networks it has the password for; but the password is with Android, and the user should not have to
+type it again. So someone has to tap "Connect" in the user's place.
 
-- 它只需要 `SeChangeNotifyPrivilege` 和 `SeImpersonatePrivilege` 两项权限（`RequiredPrivileges`）。【实测：让它单独在一个进程里，关掉其他权限，再换 Android 的网络】
-  平时它在 netsvcs 里，进程有全部服务的权限，所以这个设置现在限制不了什么。
+- It needs only the two privileges `SeChangeNotifyPrivilege` and `SeImpersonatePrivilege` (`RequiredPrivileges`). [measured: it
+  was put into a process of its own, the other privileges were turned off, and then Android's network was changed] Normally it is
+  in netsvcs, where the process has the privileges of all its services, so at present this setting does not restrict anything.
 
-- 它在 WlanSvc 的进程里运行，账户 LocalSystem，**不多一个进程**。【实测】
-- 它等 `\\.\NativeWiFiP\ANDROID`（Android 换了网络，读操作才返回），然后请 WlanSvc 保存一个配置文件并连接。
-- **周围的每个网络都有一个配置文件**，密码是占位的字，不自动连接。这样 Windows 把它们当作认识的网络，用户点“连接”时不问密码【实测】；真的密码由 Android 问。不在周围的网络，配置文件删掉。
-  不是 pntwifi 自己写的配置文件（用户在 Windows 里输入了密码，或者选了“自动连接”），它会改写成自己的。
-- **必须是保存的配置文件**：Wcmsvc 的 `ConnectionAggregator::UpdateProfileNlaStatus` 只遍历该网卡已保存的配置文件，才把“能上网”告诉别人。【静态】
-  用临时配置文件时，能上网，但磁贴写“无 Internet”，状态栏没有图标；改为保存后两者都对。【实测】
+- It runs in WlanSvc's process, under the LocalSystem account, **without adding a process**. [measured]
+- It waits on `\\.\NativeWiFiP\ANDROID` (the read returns only when Android has changed networks), and then asks WlanSvc to save a
+  profile and connect.
+- **Every network nearby has a profile**, with placeholder text as its password, and does not connect automatically. So Windows
+  treats them as known networks, and does not ask for a password when the user taps "Connect" [measured]; Android asks for the
+  real one. For networks that are not nearby the profile is deleted. Profiles that pntwifi did not write itself (the user typed a
+  password in Windows, or chose "Connect automatically") are rewritten into its own.
+- **It must be a saved profile**: Wcmsvc's `ConnectionAggregator::UpdateProfileNlaStatus` goes only through the saved profiles of
+  the adapter before it tells others that "the Internet can be reached". [static] With a temporary profile the Internet could be
+  reached, but the tile said "No Internet" and the status bar had no icon; with a saved one both are right. [measured]
 
-## 5. 过程中发现的错误
+## 5. Errors found along the way
 
-| 现象 | 原因 | 处理 |
+| What was seen | Cause | What was done |
 |---|---|---|
-| 网络刚好消失时，WlanSvc 所在的进程以 0xC0000409 结束（wlanmsm 重复释放一块内存） | 加入请求当场以失败完成。wlanmsm 看到失败就释放请求的记录，而线程池还会收到同一个请求的完成通知，又释放一次【静态】 | 失败稍后再报告，请求先挂起。之后连续四轮快速变换网络，没有进程结束【实测】 |
-| 上次结束时 Android 的 Wi-Fi 是关的，这次开着，Windows 仍然离线 | WlanSvc 把开关的状态存起来，启动时先关掉无线；我们的网卡却仍回答“开着”，服务和页面于是各说各话 | 网卡记住 Windows 的开关并报告变化；pntwifi 在 Android 有新网络时打开它。现在 Start 出现后 1 秒在线；改正前 14–16 秒或一直离线【实测】 |
-| 某个服务所在的进程一结束，网页请求就可能永远停住（和 Wi-Fi 网卡有关，和加入网络无关） | 内核把没有回答的 ALPC 请求直接删掉。rpcrt4 只有收到“已取消”（类型 12）才结束一次异步调用【静态】，于是 wcmsvc 里的 wlanapi 永远等下去，手里还拿着锁；WinHTTP 每次请求都要向 wcmsvc 问路由【实测，线程的栈】 | 服务器一方消失时，把请求作为“已取消”还给客户端，然后才报告连接关闭（`src/nt/alpc.cpp`） |
-| 启动时多等 2 秒，主机的连接还可能被拒绝 | 主机进程登记两块网卡时要等进程表的锁；第一个程序正拿着它，等主机开始看管进程，两边互相等，直到 2 秒的期限。主机晚 400 毫秒时：2.1 秒，8 次里 8 次被拒绝【实测】 | 现在由第一个程序自己登记 |
-| 在 Windows 里关掉 Wi-Fi 后，信号一变又自己打开 | 每条 W 行都重设开关 | 只有 Android 的开关真的变了才跟着变 |
+| When a network disappears at just the wrong moment, the process of WlanSvc ends with 0xC0000409 (wlanmsm frees a block of memory twice) | The request to join was completed with a failure on the spot. wlanmsm sees the failure and frees the record of the request, but the thread pool still receives the completion of the same request and frees it once more [static] | The failure is reported a little later, the request is left pending first. After that, four rounds in a row of changing networks quickly, and no process ended [measured] |
+| Android's Wi-Fi was off at the end of the last session and is on this time, but Windows stays offline | WlanSvc stores the state of the switch and turns the radio off first when it starts; but our adapter still answered "on", so the service and the page contradicted each other | The adapter remembers Windows' switch and reports changes; pntwifi turns it on when Android has a new network. Now it is online 1 second after Start appears; before the correction it took 14–16 seconds or stayed offline [measured] |
+| As soon as the process of some service ends, web requests may hang for ever (it has to do with the Wi-Fi adapter, not with joining a network) | The kernel simply deleted ALPC requests that had not been answered. rpcrt4 ends an asynchronous call only when it receives "cancelled" (type 12) [static], so wlanapi in wcmsvc waited for ever while still holding a lock; WinHTTP asks wcmsvc for the route on every request [measured, the threads' stacks] | When the server side disappears, the requests are returned to the client as "cancelled", and only then is the closing of the connection reported (`src/nt/alpc.cpp`) |
+| Startup waited 2 seconds longer, and the host's connection could even be refused | The host process has to wait for the lock of the process table to register the two adapters; the first program was holding it while waiting for the host to begin looking after the processes, so the two waited for each other until the limit of 2 seconds. With the host 400 milliseconds late: 2.1 seconds, refused 8 times out of 8 [measured] | Now the first program registers them itself |
+| After Wi-Fi was turned off in Windows, it turned itself on again as soon as the signal changed | Every W line set the switch again | It only follows when Android's switch has really changed |
 
-### 顺带改正的两个 32 位错误（影响所有 ARM32 应用）
+### Two 32-bit errors corrected at the same time (they affected all ARM32 apps)
 
-1. **32 位程序的 HTTPS 全部失败**（WinHTTP、WinINet，0x80090331，什么都没有发出）。由父进程以外的进程查询时，`ProcessWow64Information` 是 0，
-   lsass 就按 64 位的布局读 32 位程序的参数。现在每个进程的 32 位 PEB 记在共享状态里。`https32.exe` 得到 200。【实测】
-2. **32 位程序的 RPC 消息大于约一页时崩溃**（rpcrt4）。ALPC 的视图在 0x3000000000 以上，地址被截断。现在在 2 GB 以下再映射一份；测试 `port32` 来回 1200 个 2 MB 的视图。【实测】
+1. **HTTPS failed completely in 32-bit programs** (WinHTTP, WinINet, 0x80090331, nothing was sent at all). When a process other
+   than the parent asked, `ProcessWow64Information` was 0, so lsass read the parameters of the 32-bit program in the 64-bit
+   layout. Now the 32-bit PEB of every process is recorded in the shared state. `https32.exe` gets 200. [measured]
+2. **32-bit programs crashed when an RPC message was larger than about a page** (rpcrt4). The ALPC views are above 0x3000000000,
+   and the address was truncated. Now they are mapped a second time below 2 GB; the test `port32` sends 1200 views of 2 MB back
+   and forth. [measured]
 
-## 6. 进程数
+## 6. The number of processes
 
-VM 上完整启动后留下的进程（App 自己的除外）：【实测】
+Processes left after a complete start in the VM (not counting the app's own): [measured]
 
-| 分组 | 一直在 | 最多 |
+| Grouping | Always there | At most |
 |---|---|---|
-| WlanSvc、pntwifi、NcbService 留在 LocalSystemNetworkRestricted | 22 | 28 |
-| 并入 netsvcs | 21 | 27 |
+| WlanSvc, pntwifi, NcbService stay in LocalSystemNetworkRestricted | 22 | 28 |
+| Moved into netsvcs | 21 | 27 |
 
-NcbService 原来启动后就停止；改正 `NtAlpcCancelMessage` 的返回值以后它会一直运行，所以也要一起移，否则它一个就占一个进程。
-这些 DLL 都没有直接使用 `esent.dll`，和 netsvcs 里的 BITS 不冲突。【静态】
+NcbService used to stop after it had started; since the return value of `NtAlpcCancelMessage` was corrected it keeps running, so
+it has to be moved along with the others, or it would take up a process all by itself. None of these DLLs uses `esent.dll`
+directly, so they do not conflict with BITS in netsvcs. [static]
 
-## 7. “能上网”是怎么判断的
+## 7. How "the Internet can be reached" is decided
 
-Windows 原来自己检查（ncsi.dll）：HTTP 请求 `www.msftconnecttest.com`，或 DNS 查询 `dns.msftncsi.com`，后者必须得到固定的 131.107.255.255。
-重新接通以太网类型的网络时，这个版本只做 DNS 那一半。【实测】
-代理或 VPN 若给每个名字一个假地址，这一步就失败：网络断开再接通后，Windows 说“无 Internet”，而程序的连接是正常的。【实测】
+Windows used to check this itself (ncsi.dll): an HTTP request to `www.msftconnecttest.com`, or a DNS query for `dns.msftncsi.com`,
+which must give the fixed 131.107.255.255. When a network of the Ethernet type is connected again, this version does only the DNS
+half. [measured] If a proxy or a VPN gives every name a fake address, this step fails: after the network has been disconnected and
+connected again, Windows says "No Internet" while the connections of programs are fine. [measured]
 
-Android 已经检查过网络（`NET_CAPABILITY_VALIDATED`），所以改为以它为准，用的是 Windows 自己的设置，没有为微软的名字编造回答：
+Android has already checked the network (`NET_CAPABILITY_VALIDATED`), so its word is taken instead. This is done with Windows' own
+settings; no answers were made up for Microsoft's names:
 
-| `HKLM\SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet` | 值 | 微软的值 | 作用 |
+| `HKLM\SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet` | Value | Microsoft's value | Effect |
 |---|---|---|---|
-| `EnableActiveProbing` | 0 | 1 | 不再询问微软的服务器 |
-| `PassivePollPeriod` | 2 | 15 | 每隔几秒看一次 |
+| `EnableActiveProbing` | 0 | 1 | Microsoft's servers are no longer asked |
+| `PassivePollPeriod` | 2 | 15 | How often it looks, in seconds |
 
-关掉以后，ncsi.dll 只看网络层告诉它的三件事【静态，行为与此一致【实测】】，都由我们的内核回答（nt/nsi.cpp）：
+With that off, ncsi.dll looks only at three things that the network layer tells it [static, and the behaviour agrees with it
+[measured]], all of them answered by our kernel (nt/nsi.cpp):
 
-1. IP 的表 18：这块网卡收到的包比上次多。Android 不让应用看计数，所以网络接通时这个数一直增加。
-2. IP 的表 24：收到的包经过了几个路由器。8 个以上算互联网（`MinimumInternetHopCount`）。Android 说能上网时答 16，否则答 1。
-3. 指定这块网卡、去外面的地址，有没有路（`GetBestRoute2`）。没有路，它就把“能上网”收回。Android 说不能上网时答“没有”；
-   不指定网卡的询问照常回答，套接字也不受影响，否则登录页打不开。
+1. Table 18 of IP: this adapter has received more packets than last time. Android does not let apps see the counters, so this
+   number keeps growing while the network is connected.
+2. Table 24 of IP: how many routers the received packets have passed. 8 or more count as the Internet (`MinimumInternetHopCount`).
+   The answer is 16 when Android says that the Internet can be reached, otherwise 1.
+3. Whether there is a route to an outside address through this particular adapter (`GetBestRoute2`). If there is none, it takes
+   "the Internet can be reached" back. When Android says that it cannot be reached, the answer is "none"; questions that do not
+   name an adapter are answered as usual, and sockets are not affected either, otherwise the sign-in page could not be opened.
 
-1 和 2 不是测量值，只是用来转达 Android 的结论，代码里也这样写着。
+1 and 2 are not measured values; they only serve to pass on Android's conclusion, and the code says so too.
 
-NLM 的值，在有这样一个代理的 VM 上：【实测】
+The values of NLM, in a VM with such a proxy: [measured]
 
-| 步骤 | 值 |
+| Step | Value |
 |---|---|
-| 启动后 | 42（IPv4 互联网），立刻就有；15 秒看一次时最多要等 16 秒 |
-| 网络消失 → 回来 | 0 → 42 |
-| 同一个网络，Android 说不能上网 → 又能 | 22（仅本地） → 42，一两秒内 |
-| 新的网络，Android 还没有确认 → 确认 | 3，然后 22 → 42 |
-| 130 秒没有任何事情 | 仍是 42 |
+| After startup | 42 (IPv4 Internet), there at once; when it looks every 15 seconds, the wait is up to 16 seconds |
+| Network disappears → comes back | 0 → 42 |
+| The same network, Android says that the Internet cannot be reached → can be reached again | 22 (local only) → 42, within one or two seconds |
+| A new network, not confirmed by Android yet → confirmed | 3, then 22 → 42 |
+| 130 seconds without any event | still 42 |
 
-- 内核日志里没有对微软测试名字的询问。【实测】
-- 每 2 秒看一次，每分钟用 5 个时钟滴答（一个核的 0.08 %）；每 15 秒一次测不出来。【实测，VM】
-- 两边必须一起发布：有设置而内核没有这几个回答，Windows 永远没有互联网。反过来没有坏处：旧设置的盘配新内核，启动和重新接通都是 42，只是最多慢 15 秒。【实测】
-- 除了 ncsi.dll，只有 `wifinetworkmanager.dll` 提到 `EnableActiveProbing`，它属于镜像里关掉的服务。【静态】
+- The kernel log contains no queries for Microsoft's test names. [measured]
+- Looking every 2 seconds takes 5 clock ticks per minute (0.08 % of one core); every 15 seconds, it is too little to measure.
+  [measured, VM]
+- The two sides must be released together: with the settings but without these answers from the kernel, Windows never has the
+  Internet. The other way round does no harm: with a new kernel on a drive with the old settings, both startup and reconnecting
+  give 42, only up to 15 seconds later. [measured]
+- Apart from ncsi.dll, only `wifinetworkmanager.dll` mentions `EnableActiveProbing`, and it belongs to a service that is turned
+  off in the image. [static]
 
-**Android 自己判断不了时**（厂商的检测服务器连不上，例如 Google 的服务器在有些地方被挡），由 App 问一次（`Internet.kt`）：
-网络有 `INTERNET`，没有 `VALIDATED`，也不是登录页（`CAPTIVE_PORTAL`），并且 Windows 正在屏幕上。问的就是 Windows 原来问的 `http://www.msftconnecttest.com/connecttest.txt`，
-状态 200 而且内容正好是 `Microsoft Connect Test` 才算能上网，不跟随跳转。第一次在 5 秒之后，所以 Android 正常判断的手机从不发出这个请求；失败后隔 30 秒、2 分钟，之后每 10 分钟再问。
-请求里的 User-Agent 是 Windows 自己用的 `Microsoft NCSI`；Android 默认的那个会说出手机型号。明文只对这一个主机开放（`network_security.xml`）。
+**When Android itself cannot tell** (the manufacturer's check server cannot be reached; Google's servers, for example, are blocked
+in some places), the app asks once (`Internet.kt`): when the network has `INTERNET`, does not have `VALIDATED`, is not a sign-in
+page either (`CAPTIVE_PORTAL`), and Windows is on the screen. What it asks is what Windows used to ask,
+`http://www.msftconnecttest.com/connecttest.txt`; only status 200 with exactly `Microsoft Connect Test` as the content counts as
+reaching the Internet, and redirects are not followed. The first time is after 5 seconds, so a phone on which Android decides
+normally never sends this request; after a failure it asks again after 30 seconds, after 2 minutes, and then every 10 minutes. The
+User-Agent in the request is the one Windows itself uses, `Microsoft NCSI`; Android's default one would give away the model of the
+phone. Cleartext is allowed for this one host only (`network_security.xml`).
 
-- 这个类单独装进一个测试包，在 Android 16 的 VM 上运行过：跳转、登录页、多一个字符、不回答都不算，正确的回答才算；真的服务器约 0.1 秒回答。【实测】
-- Android 12 上结果相同。【实测】没有在 App 里、也没有在真的判断不了的手机上试过。
+- This class was put into a test package by itself and run in an Android 16 VM: a redirect, a sign-in page, one character too many
+  and no answer do not count, only the correct answer does; the real server answers in about 0.1 seconds. [measured]
+- The result on Android 12 is the same. [measured] It has not been tried in the app, nor on a phone that really cannot tell.
 
-## 8. Android 的限制，和 Shizuku 有没有用
+## 8. Android's limits, and whether Shizuku helps
 
-| 事情 | 普通应用 | 加上 Shizuku（shell 身份） |
+| What | Ordinary app | With Shizuku (as shell) |
 |---|---|---|
-| 当前网络、是否在线 | 可以 | 一样 |
-| 名字、周围的网络 | 要位置权限 | 不要位置权限 |
-| 加入别的网络 | 可以提议，由用户在 Android 里确认 | 可以直接加入 |
-| 开关 Wi-Fi | 只能打开系统面板 | 可以直接开关 |
+| Current network, online or not | Possible | The same |
+| Name, networks nearby | Needs the location permission | Does not need the location permission |
+| Joining another network | Can suggest it, the user confirms in Android | Can join directly |
+| Turning Wi-Fi on and off | Can only open the system panel | Can switch directly |
 
-右边一列没有试过。iDroid 用提升的权限只做前两样：当前网络的名字、扫描和扫描结果（只参考了思路）【静态：读它的源码】；直接加入和开关是【推断】，因为 shell 有 `cmd wifi connect-network` 和 `svc wifi`。结论：**现在不值得**。它只省去一次权限询问和一次确认，用户却要另装一个应用，并在每次重启后重新启动它。
+The right-hand column has not been tried. iDroid uses its raised privileges only for the first two: the name of the current
+network, scanning and the scan results (only the idea was taken as a reference) [static: from reading its source code]; joining
+and switching directly are [inferred], because shell has `cmd wifi connect-network` and `svc wifi`. Conclusion: **not worth it
+now**. It only saves one permission request and one confirmation, while the user would have to install another app and start it
+again after every reboot.
 
-## 9. 在 Windows 里选另一个网络
+## 9. Choosing another network in Windows
 
-App 不能自己换网络，只有用户能在 Android 的面板里换。所以 Windows 的“连接”打开 Android 的 Wi-Fi 面板（`Settings.Panel.ACTION_WIFI`），用户在那里选网络、输密码，Windows 跟着变。
-**密码不经过 Windows，也不经过 App。**
+The app cannot change networks by itself; only the user can, in Android's panel. So "Connect" in Windows opens Android's Wi-Fi
+panel (`Settings.Panel.ACTION_WIFI`), the user chooses the network and types the password there, and Windows follows. **The
+password does not pass through Windows, nor through the app.**
 
-| 用户在 Windows 里 | 发生什么 |
+| The user, in Windows | What happens |
 |---|---|
-| 点另一个网络，“连接” | 面板打开；Windows 显示正在连接，直到 Android 换好（最多 60 秒） |
-| …在面板里选了第三个网络 | 这次尝试以失败结束，Windows 接着加入 Android 真正用的那个。不再打开面板 |
-| …关掉面板，什么都没选 | 3 秒后回到原来的网络，页面写“Can't connect to this network”。Android 正在两个网络之间时等 12 秒 |
-| …按“取消” | 约 2 秒后回到原来的网络 |
-| 开关 Wi-Fi、断开、忘记网络 | 打开同一个面板；Android 没有变，Windows 就回到 Android 的状态 |
+| Taps another network, "Connect" | The panel opens; Windows shows that it is connecting until Android has changed over (at most 60 seconds) |
+| … chooses a third network in the panel | This attempt ends as a failure, and Windows then joins the one that Android really uses. The panel is not opened again |
+| … closes the panel without choosing anything | After 3 seconds it goes back to the original network, and the page says "Can't connect to this network". If Android is just between two networks, it waits 12 seconds |
+| … taps "Cancel" | After about 2 seconds it goes back to the original network |
+| Turns Wi-Fi on or off, disconnects, forgets a network | The same panel is opened; if nothing has changed in Android, Windows goes back to Android's state |
 
-- 尝试期间 Windows 仍然在线：手机本来就还在原来的网络里（见下面“WlanSvc 没有加入网络时”）。只有 WlanSvc 真正加入时网卡断开约 0.4 秒。
-- 只有设置在前面时才打开面板。Windows 自己的动作（例如启动时恢复开关）不算。
-- 一分钟里最多打开三次；Android 换了网络或开关了 Wi-Fi，就重新计数。第四次当作“面板没有打开”，这次尝试以失败结束。
-- 还开着的口子：用户离开设置后，直到系统把它挂起的那一刻，程序仍可能让面板打开；开关不看设置在不在前面，因为通知中心的磁贴也用它，所以能控制无线电的程序也能打开面板。两种都受“三次”的限制。
-- WlanSvc 的加入请求（0x1280F8）**一直挂起**到有结果为止。先答应、以后再报告失败，会让 WlanSvc 停在“正在关联”好几分钟。【实测】
+- During the attempt Windows stays online: the phone is still in its original network anyway (see "When WlanSvc has not joined a
+  network" below). Only when WlanSvc really joins is the adapter disconnected for about 0.4 seconds.
+- The panel is opened only when Settings is in front. What Windows does by itself (restoring the switch at startup, for example)
+  does not count.
+- It is opened at most three times a minute; the count starts again when Android changes networks or turns Wi-Fi on or off. The
+  fourth time is treated as "the panel was not opened", and this attempt ends as a failure.
+- Gaps that are still open: after the user has left Settings, the program can still have the panel opened until the moment the
+  system suspends it; on/off does not look at whether Settings is in front, because the tile in Action Center uses it too, so a
+  program that can control the radio can also open the panel. Both are subject to the limit of "three times".
+- WlanSvc's request to join (0x1280F8) is **left pending** until there is a result. If it is accepted first and the failure is
+  reported later, WlanSvc stays at "associating" for several minutes. [measured]
 
-### 页面要等什么
+### What the page waits for
 
-这个页面（`WlanMediaManager.dll`，在 `SystemSettingsBroker.exe` 里）不总是问 WlanSvc，所以两边可能各说各话：【静态】
+This page (`WlanMediaManager.dll`, in `SystemSettingsBroker.exe`) does not always ask WlanSvc, so the two may contradict each
+other: [static]
 
-- “开始连接”的通知来时，它问一次 WlanSvc；那时还没有连上，就显示“正在连接”。
-- “连接完成”的通知，只有连接是由页面自己发起的才算数。取消以后由 pntwifi 发起的不算。
-- 其他情况只等网络管理器的 `WNF_SEB_NETWORK_STATE_CHANGES`，而且值要和上次不同，它才再问一次 WlanSvc，同时读信号强度。
+- When the notification "connection started" arrives, it asks WlanSvc once; there is no connection yet at that time, so it shows
+  "Connecting".
+- The notification "connection complete" counts only if the page itself started the connection. One started by pntwifi after a
+  cancellation does not count.
+- In all other cases it only waits for the network manager's `WNF_SEB_NETWORK_STATE_CHANGES`, and only if the value differs from
+  the last one does it ask WlanSvc once more, reading the signal strength at the same time.
 
-我们的网卡原来一直是接通的，哪怕 WlanSvc 没有加入网络，所以取消以后网络管理器什么也不说（在日志里查过），页面永远停在“正在连接”。【实测】
-现在 WlanSvc 加入网络时，两块网卡都先断开，等它读完最后一个消息，再过 250 毫秒 Wi-Fi 网卡接通。这样网络管理器有变化可报，页面就再问一次。【实测】
+Our adapter used to be connected all the time, even when WlanSvc had not joined a network, so after a cancellation the network
+manager said nothing (checked in the log), and the page stayed at "Connecting" for ever. [measured] Now, when WlanSvc joins a
+network, both adapters are disconnected first; once it has read the last message, and another 250 milliseconds have passed, the
+Wi-Fi adapter is connected. This gives the network manager a change to report, and the page asks once more. [measured]
 
-### WlanSvc 没有加入网络时
+### When WlanSvc has not joined a network
 
-**WlanSvc 加入以前，Android 的网络接在“以太网”那块网卡后面，和没有 Wi-Fi 网卡时完全一样；加入以后才接到 Wi-Fi 网卡。** 所以不管 WlanSvc 怎样，程序都不会比原来更差。
+**Until WlanSvc has joined, Android's network is behind the "Ethernet" adapter, exactly as when there is no Wi-Fi adapter; only
+after it has joined is it behind the Wi-Fi adapter.** So whatever WlanSvc does, programs are never worse off than before.
 
-- 原因：Wcmsvc 只在 WlanSvc 已经加入网络时，才把 Wi-Fi 连接告诉应用。原来网络总在 Wi-Fi 网卡后面，于是 WlanSvc 没有加入时，网页请求正常，网络管理器也说有网，但应用用 `Windows.Networking.Connectivity` 得到“没有连接”：没有谁去加入时 60 次里 60 次，在页面里选网络的整个尝试期间也是。【实测】
-- 接回“以太网”的时候：WlanSvc 所在的进程结束（马上）、开始一次由用户选择的尝试（马上）、离开了网络而 3 秒内没有加入下一个。Android 换网络时，这 3 秒重新计算，免得“以太网”闪一下。
-- 因此尝试期间状态栏没有 Wi-Fi 图标，应用看到的连接叫“Ethernet”，能上网。【实测】
-- 加入时断开的那一下最多 3 秒，到时间由会话的主机接通，WlanSvc 所在的进程已经不在也一样。
+- The reason: Wcmsvc tells apps about the Wi-Fi connection only when WlanSvc has already joined the network. The network used to
+  be always behind the Wi-Fi adapter; so while WlanSvc had not joined, web requests worked and the network manager said that there
+  was a network, but apps got "no connection" from `Windows.Networking.Connectivity`: 60 times out of 60 when nobody made it join,
+  and also during the whole attempt when a network was chosen in the page. [measured]
+- When it goes back to "Ethernet": the process of WlanSvc ends (at once), an attempt chosen by the user begins (at once), or it
+  has left a network and has not joined the next one within 3 seconds. When Android changes networks, these 3 seconds start again,
+  so that "Ethernet" does not flash up.
+- So during an attempt the status bar has no Wi-Fi icon, and the connection that apps see is called "Ethernet" and reaches the
+  Internet. [measured]
+- The short disconnection on joining lasts at most 3 seconds; when the time is up the session's host connects the adapter, even if
+  the process of WlanSvc is already gone.
 
-曾经做成“WlanSvc 离开网络，网卡就断”，和真的网卡一样；但那样只要 WlanSvc 卡住或结束，整个 Windows 就没有网，哪怕手机在线。
+At one time it was built as "when WlanSvc leaves the network, the adapter is disconnected", like a real adapter; but then all of
+Windows had no network whenever WlanSvc hung or ended, even though the phone was online.
 
-### 失败以后页面停住
+### The page stops after a failure
 
-尝试失败时，页面显示“Can't connect to this network”和“关闭”按钮，而且**在用户点“关闭”之前不再更新列表**。所有失败的原因都走到同一个状态。【静态】
-所以选了别的网络、或者关掉面板什么都没选时，WlanSvc 和网络管理器马上是对的，页面要等用户点“关闭”。点了以后马上就对。【实测】
+When an attempt fails, the page shows "Can't connect to this network" and a "Close" button, and **does not update the list any
+more until the user taps "Close"**. All causes of failure lead to the same state. [static] So when another network was chosen, or
+the panel was closed without choosing anything, WlanSvc and the network manager are right at once, but the page has to wait until
+the user taps "Close". After that it is right immediately. [measured]
 
-## 10. 服务所在的进程意外结束以后
+## 10. After the process of a service has ended unexpectedly
 
-Android 随时可能结束我们的进程，所以“Windows 过多久重新启动这个服务”很要紧。Windows 按每个服务的 `FailureActions` 决定。微软的设置多半很慢，两三次以后就不再启动：
-例如 Wcmsvc 是 120 秒、300 秒、不再启动。它不在时，WinHTTP 和 WinINet 的每个请求都立即失败（1753）【实测】；第三次以后，用户要重新启动 Windows 才有网【静态】。
+Android can end our processes at any time, so it matters how long Windows takes to start the service again. Windows decides by the
+`FailureActions` of each service. Microsoft's settings are mostly slow, and after two or three times the service is not started
+any more: for Wcmsvc, for example, they are 120 seconds, 300 seconds, not started again. While it is away, every request of
+WinHTTP and WinINet fails at once (1753) [measured]; after the third time there is no network until the user restarts Windows
+[static].
 
-**一条规则**：在 svchost 里运行的服务，如果设置里要等 60 秒以上、最后不再启动，或者没有设置，就改成 1 秒、5 秒、以后每次 30 秒（一天后重新计数）。
-不改的：设置为“重新启动手机”的（RpcSs、DcomLaunch、PhoneSvc 等）；BFE、MpsSvc、StateRepository，它们所在的进程是关键进程，一结束整个 Windows 就结束，设置用不上【实测】。
-许可证服务也符合规则，但不改：与许可证有关的一概不动。
-镜像里另有 62 个只按需启动的服务也符合规则，没有列入：在试过的盘上它们都没有运行。
+**One rule**: for a service that runs in svchost, if its settings make it wait 60 seconds or more, or do not start it again in the
+end, or if it has no settings, they are changed to 1 second, 5 seconds, and 30 seconds every time after that (the count starts
+again after a day). Not changed: those set to "restart the phone" (RpcSs, DcomLaunch, PhoneSvc and others); BFE, MpsSvc and
+StateRepository, whose processes are critical processes: when one ends, all of Windows ends, so the settings are of no use
+[measured]. The licence service also fits the rule but is not changed: nothing that has to do with licences is touched. Another 62
+services in the image that are only started on demand fit the rule too and are not listed: on the drives that were tried none of
+them was running.
 
-连续结束进程四次（`kill -9`），每个服务过多少秒又在运行：【实测，VM，每个进程一轮】
+The process was ended four times in a row (`kill -9`); how many seconds until each service was running again: [measured, VM, one
+round per process]
 
-| 进程里的服务 | 原来 | 第 1 次 | 第 2 次 | 第 3 次 | 第 4 次 |
+| Services in the process | Before | 1st time | 2nd time | 3rd time | 4th time |
 |---|---|---|---|---|---|
-| Wcmsvc | 120、300、不再 | 1.4 | 5.6 | 30.4 | 30.0 |
-| WlanSvc、pntwifi | 120、300、不再；pntwifi 没有设置 | 1.2 | 4.9 | 30.3 | 30.4 |
-| ProfSvc（同一个进程） | 120、300、不再 | 1.0 | 4.9 | 30.1 | 22.9 |
-| UserManager、TokenBroker（同一个进程） | 没有设置：不再 | 0.9 | 4.9 | 30.1 | 22.9 |
-| BITS、NcbService（同一个进程） | 60、120、不再；5、5、300 | 1.0；0.6 | 4.9；0.0 | 30.1；0.2 | 11.5；0.2 |
-| nsi、netprofm、FontCache、WinHttpAutoProxySvc | 120、300、不再；0.1、0.1、不再；60、120、不再；0、不再 | 1.1–1.3 | 5.1 | 30.0–30.4 | 30.2 |
-| Dhcp、TimeBrokerSvc、NgcCtnrSvc | 120、300、不再；NgcCtnrSvc 1、10、不再 | 1.0 | 4.9–5.2 | 30.1–30.2 | 29.9–30.0 |
-| Dnscache、CryptSvc、NlaSvc | 120、300、不再；60、不再；0.1、0.1、不再 | 1.0 | 5.0 | 29.9–30.0 | 30.0 |
-| AppXSvc | 120、300、不再 | 1.1 | 5.0 | 30.3 | 30.2 |
-| NgcSvc | 1、10、不再 | 0.9 | 4.9 | 30.0 | 30.0 |
-| LaunchAppSvc、StorageSvc、tiledatamodelsvc | 10、10、（10、）不再 | 0.0–0.9 | 0.0–1.0 | 0.2–0.8 | 0.3–1.6 |
-| CDPSvc | 3、3、不再 | 1.1 | 5.1 | 30.2 | 30.1 |
-| WininetCacheSvc | 10、10、不再 | 1.0 | 5.3 | 30.2 | 30.0 |
-| Audiosrv（没有声音设备，手动启动） | 60、120、不再 | 1.0 | 5.0 | 30.1 | 30.0 |
-| AudioEndpointBuilder（同上） | 60、120、不再 | 1.0 | 5.1 | 30.0 | 30.1 |
-| CDPUserSvc、PimIndexMaintenanceSvc、UnistoreSvc、UserDataSvc、WpnUserService | 10、10、10、不再 | 1.3–1.6 | 5.0–5.1 | 30.3 | 22.3–30.7 |
+| Wcmsvc | 120, 300, not again | 1.4 | 5.6 | 30.4 | 30.0 |
+| WlanSvc, pntwifi | 120, 300, not again; pntwifi has no settings | 1.2 | 4.9 | 30.3 | 30.4 |
+| ProfSvc (same process) | 120, 300, not again | 1.0 | 4.9 | 30.1 | 22.9 |
+| UserManager, TokenBroker (same process) | no settings: not again | 0.9 | 4.9 | 30.1 | 22.9 |
+| BITS, NcbService (same process) | 60, 120, not again; 5, 5, 300 | 1.0; 0.6 | 4.9; 0.0 | 30.1; 0.2 | 11.5; 0.2 |
+| nsi, netprofm, FontCache, WinHttpAutoProxySvc | 120, 300, not again; 0.1, 0.1, not again; 60, 120, not again; 0, not again | 1.1–1.3 | 5.1 | 30.0–30.4 | 30.2 |
+| Dhcp, TimeBrokerSvc, NgcCtnrSvc | 120, 300, not again; NgcCtnrSvc 1, 10, not again | 1.0 | 4.9–5.2 | 30.1–30.2 | 29.9–30.0 |
+| Dnscache, CryptSvc, NlaSvc | 120, 300, not again; 60, not again; 0.1, 0.1, not again | 1.0 | 5.0 | 29.9–30.0 | 30.0 |
+| AppXSvc | 120, 300, not again | 1.1 | 5.0 | 30.3 | 30.2 |
+| NgcSvc | 1, 10, not again | 0.9 | 4.9 | 30.0 | 30.0 |
+| LaunchAppSvc, StorageSvc, tiledatamodelsvc | 10, 10, (10,) not again | 0.0–0.9 | 0.0–1.0 | 0.2–0.8 | 0.3–1.6 |
+| CDPSvc | 3, 3, not again | 1.1 | 5.1 | 30.2 | 30.1 |
+| WininetCacheSvc | 10, 10, not again | 1.0 | 5.3 | 30.2 | 30.0 |
+| Audiosrv (no sound device, started by hand) | 60, 120, not again | 1.0 | 5.0 | 30.1 | 30.0 |
+| AudioEndpointBuilder (as above) | 60, 120, not again | 1.0 | 5.1 | 30.0 | 30.1 |
+| CDPUserSvc, PimIndexMaintenanceSvc, UnistoreSvc, UserDataSvc, WpnUserService | 10, 10, 10, not again | 1.3–1.6 | 5.0–5.1 | 30.3 | 22.3–30.7 |
 
-比 30 秒短的，是别的程序或服务先要用它，Windows 就按需启动了。
+Where it is less than 30 seconds, another program or service needed it earlier, and Windows started it on demand.
 
-## 11. 还没有做的
+## 11. Not done yet
 
-| 事项 | 说明 |
+| Item | Notes |
 |---|---|
-| 真手机、真的 Wi-Fi | 没有试过。VM 的内核没有模拟的无线网卡，Android 打不开它的 Wi-Fi。`Wifi.kt` 在 Android 12 上得到的是用 `WifiInfo.Builder` 做的网络：名字、加密类型、断开、没有名字、不许重复询问都对【实测】；扫描结果没有试过 |
-| 失败以后页面停住 | 想法：由 WlanSvc 换掉这次尝试，而不是让它失败。没有试 |
-| 移动数据 | Windows 里显示为“以太网”，没有做移动网卡 |
-| NSI 0x120013、0x12000B | 拒绝；没有看到坏处 |
-| “获取帮助” | 不再说“请连接互联网”，服务器有回答；随后它自己的 `SupportApp.WinRT.dll` 访问空指针而结束。【实测】看起来是微软账户登录的结果为空。【推断】与网络无关，没有处理 |
+| A real phone, real Wi-Fi | Not tried. The VM's kernel has no simulated wireless adapter, and Android cannot turn on its Wi-Fi there. On Android 12, `Wifi.kt` was given networks made with `WifiInfo.Builder`: name, type of encryption, disconnecting, no name, and not asking repeatedly are all right [measured]; scan results have not been tried |
+| The page stops after a failure | An idea: let WlanSvc replace this attempt instead of letting it fail. Not tried |
+| Mobile data | Shown in Windows as "Ethernet"; no mobile adapter was made |
+| NSI 0x120013, 0x12000B | Refused; no harm was seen |
+| Get Help | No longer says "Connect to the internet", and the server answers; after that its own `SupportApp.WinRT.dll` accesses a null pointer and it ends. [measured] It looks as if the result of the Microsoft account sign-in is empty. [inferred] It has nothing to do with the network and was not dealt with |

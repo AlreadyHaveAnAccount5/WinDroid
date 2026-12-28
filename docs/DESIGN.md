@@ -1,297 +1,484 @@
-# WinDroid 实现方案
+# WinDroid: design
 
-WinDroid 在普通 Android App 内（无 root、无 VM、ARM64 代码不做任何指令翻译）启动未修改的 Windows 10 Mobile ARM64 10.0.15254，
-进入 Start，运行内置应用。仅供个人学习研究。
+**English** · [简体中文](DESIGN.zh-CN.md)
 
-本文只写决定和理由。证据在 `docs/research/`。标记：**已定**；仍待验证的写明由哪个阶段回答。
+WinDroid starts unmodified Windows 10 Mobile ARM64 10.0.15254 inside an ordinary Android app (no root, no VM, no instruction
+translation of any kind for ARM64 code), gets to Start and runs the built-in apps. For personal study and research only.
 
-开发分阶段进行，本文和 `docs/research/` 里用编号称呼它们：
+This document holds only the decisions and their reasons. The evidence is in `docs/research/`. Marks: **decided**; where something
+still has to be verified, the text says which phase will answer it.
 
-| 编号 | 内容 |
+Development goes in phases, which this document and `docs/research/` call by their numbers:
+
+| Number | Content |
 |---|---|
-| M0 | `win32kbase.sys` 合成代码的离线实验 |
-| K1、M1、M2 | 命令行程序；services 和 lsass；RPCSS、CoreMessaging、MinUser |
-| M3、M4 | dwm 画出画面；另一个进程提交图形 |
-| M5、M6、M7 | 账户和 sihost；真实外壳；首次启动的预配 |
-| M8、M9、M10、M11 | Start；触摸；内置 ARM64 应用；App 整合 |
-| A1、A2、A3 | 32 位命令行程序；32 位 C++ 应用；.NET Native、Edge、Silverlight、XNA |
+| M0 | Offline experiment with the composition code of `win32kbase.sys` |
+| K1, M1, M2 | Command-line programs; services and lsass; RPCSS, CoreMessaging, MinUser |
+| M3, M4 | dwm draws a picture; another process submits graphics |
+| M5, M6, M7 | Accounts and sihost; the real shell; provisioning at the first start |
+| M8, M9, M10, M11 | Start; touch; built-in ARM64 apps; integration into the app |
+| A1, A2, A3 | 32-bit command-line programs; 32-bit C++ apps; .NET Native, Edge, Silverlight, XNA |
 
-## 名称
+## Names
 
-从 0.7.2（2026-12-28）起，App 和项目都叫 WinDroid。0.7.1 及以前的版本叫 W10M，没有公开发布过。
+From 0.7.2 (2026-12-28) on, the app and the project are both called WinDroid. Versions up to 0.7.1 were called W10M and were never
+published.
 
-内部标识不跟着改：
+Internal identifiers do not change with it:
 
-| 保持不变 | 原因 |
+| Stays the same | Reason |
 |---|---|
-| 应用标识 `run.w10m.app` | 换了标识，Android 会把更新当成另一个应用，装好的 Windows 和全部数据（超过 2 GB）会留在旧应用里 |
-| Windows 应用包 `W10M.Camera` 等，发布者 `CN=W10M` | 对 Windows 来说，改名后是另一个应用，原来的数据会丢 |
-| 服务 `W10MApps`、`C:\Programs\W10M`、注册表键、`crates/w10m-*`、`w10m-*.toml`、`windows.w10p`、`.w10m-image`、Gradle 属性 `w10m.*`、日志标签 `W10M*`、更新工具 `run.w10m.update`、项目根文件夹 `android_windows_phone_arm64` | 脚本、镜像构建和已安装的磁盘使用这些名字 |
+| App ID `run.w10m.app` | With another ID, Android would take the update for a different app, and the installed Windows with all its data (more than 2 GB) would stay behind in the old app |
+| Windows app packages `W10M.Camera` and so on, publisher `CN=W10M` | To Windows, a renamed one is a different app, and the existing data would be lost |
+| Service `W10MApps`, `C:\Programs\W10M`, registry keys, `crates/w10m-*`, `w10m-*.toml`, `windows.w10p`, `.w10m-image`, Gradle properties `w10m.*`, log tags `W10M*`, update tool `run.w10m.update`, project root folder `android_windows_phone_arm64` | Scripts, the image build and installed drives use these names |
 
-以前做好的文件（如 `w10m-0.7.1.apk`）也保留原名。
+Files made earlier (such as `w10m-0.7.1.apk`) keep their names, too.
 
-## 1. 从调研得到的五个前提
+## 1. Five premises from the research
 
-| 前提 | 影响 | 依据 |
+| Premise | Consequence | Evidence |
 |---|---|---|
-| 系统包是 347 个制作镜像用的 cab，不是现成系统 | C 盘和注册表由我们组装 | 01 |
-| **外壳在 `dwm.exe` 里面**（状态栏、导航栏、启动 Start 的代码） | 必须原样运行 dwm，不能用自己的合成器代替 | 03 §2、§4，已独立核实 |
-| **Start 不是 UWP/XAML**，是 UIX 程序，由 Execution Manager 启动 | 到 Start 不需要 AppX 和 XAML；到“设置”才需要 | 03 §4 |
-| 手机只有会话 0，没有 winlogon；窗口和消息在用户态 MinUser.dll 中，跨线程消息走内核 CoreMessaging | PocketNT 的桌面窗口代码大多用不上，要新写 NtMIT/NtRIM | 03 §2、§4.1 |
-| 计算器、Edge、商店等只有 ARM32 版 | 需要指令翻译，仅限 ARM32 | 04 |
+| The system packages are 347 cabs for making images, not a ready system | We assemble the C: drive and the registry | 01 |
+| **The shell is inside `dwm.exe`** (status bar, navigation bar, the code that starts Start) | dwm has to run as it is; it cannot be replaced by a compositor of our own | 03 §2, §4, verified independently |
+| **Start is not UWP/XAML** but a UIX program, started by Execution Manager | Getting to Start needs neither AppX nor XAML; only getting to Settings does | 03 §4 |
+| The phone has only session 0 and no winlogon; windows and messages are in the user-mode MinUser.dll, and messages between threads go through CoreMessaging in the kernel | Most of PocketNT's desktop window code is of no use; NtMIT/NtRIM have to be written new | 03 §2, §4.1 |
+| Calculator, Edge, Store and others exist only for ARM32 | Instruction translation is needed, for ARM32 only | 04 |
 
-## 2. 总体结构
+## 2. Overall structure
 
 ```
-Android App（Kotlin）             安装/解包、显示、触摸、前台服务、日志
-  └─ libw10m.so（可执行文件）     用户态 NT 内核，C++，PocketNT 派生
-       ├─ 会话宿主 + zygote        共享内存、帧缓冲、fork 出每个 Windows 进程
-       ├─ NT 部分                  内存、对象、文件、注册表、ALPC、进程、令牌、WNF
-       ├─ 窗口部分                 CoreMessaging / MIT / RIM、D3DKMT，面向 15254
-       ├─ DComp 部分               映射 win32kbase.sys，只调用其合成代码
-       └─ ARM32 引擎               接管 svc #0xffff（Start 之后）
-微软原样文件                       services、lsass、svchost、sihost、dwm、MobileUI、starthost、应用
+Android app (Kotlin)              installing/unpacking, display, touch, foreground service, log
+  └─ libw10m.so (executable)      user-mode NT kernel, C++, derived from PocketNT
+       ├─ session host + zygote    shared memory, framebuffer, forks every Windows process
+       ├─ NT part                  memory, objects, files, registry, ALPC, processes, tokens, WNF
+       ├─ window part              CoreMessaging / MIT / RIM, D3DKMT, for 15254
+       ├─ DComp part               maps win32kbase.sys and calls only its composition code
+       └─ ARM32 engine             takes over svc #0xffff (after Start)
+Microsoft's files, unchanged       services, lsass, svchost, sihost, dwm, MobileUI, starthost, apps
 ```
 
-每个 Windows 进程是一个 Linux 进程；Windows 代码直接在 CPU 上运行，`svc` 由 seccomp 变成 SIGSYS，交给本进程内的内核代码处理。
+Every Windows process is a Linux process; Windows code runs directly on the CPU, seccomp turns `svc` into SIGSYS, and the kernel
+code in the same process handles it.
 
-## 3. 关键决定
+## 3. Key decisions
 
-### 3.1 内核基于 PocketNT，继续用 C++（已定）
-它已经有约 3 万行可工作的内核代码，覆盖加载、内存、ALPC、服务、WARP。重写成 Rust 只会推迟第一个画面。
-边界清楚的新部件用 Rust：镜像组装 `w10m-image`、打包解包 `w10m-pack`，以及以后可能自研的 ARM32 翻译器。Android 层用 Kotlin。
+### 3.1 The kernel is based on PocketNT and stays in C++ (decided)
+It already has about 30,000 lines of working kernel code, covering loading, memory, ALPC, services and WARP. Rewriting it in Rust
+would only delay the first picture.
+New parts with clear boundaries are in Rust: putting the image together with `w10m-image`, packing and unpacking with `w10m-pack`,
+and perhaps later an ARM32 translator of our own. The Android layer is in Kotlin.
 
-`kernel/` 是独立分支，目标只有 15254，不维护与 26100 的双版本兼容；桌面专用部分（pntshell、桌面主题、控制台宿主）不带入产品。
+`kernel/` is a separate branch whose only target is 15254; we do not maintain compatibility with both 15254 and 26100. The
+desktop-only parts (pntshell, desktop theme, console host) do not go into the product.
 
-### 3.2 系统调用号和结构（已定）
-调用号沿用 PocketNT 的做法：启动时从 ntdll、win32u 的桩读取，不写死。结构体按 15254 核对，差异表见 02。
-没有处理函数的调用必须记录名字和参数，不能悄悄返回成功。
+### 3.2 System call numbers and structures (decided)
+Call numbers are handled as in PocketNT: read from the stubs in ntdll and win32u at start, not hard-coded. Structures are checked
+against 15254; the table of differences is in 02.
+A call without a handler must log its name and arguments; it must not silently return success.
 
-### 3.3 微软的系统文件不改（已定）
-磁盘上的文件保持原样。确实需要时只在内存映像里修补，并集中登记在一张表中（模块、位置、原字节、原因）。
+### 3.3 Microsoft's system files are not changed (decided)
+The files on the drive stay as they are. Where it is really needed, only the image in memory is patched, and all patches are
+listed in one table (module, place, original bytes, reason).
 
-| 模块 | 位置 | 原指令 | 改为 | 原因 |
+| Module | Place | Original instruction | Changed to | Reason |
 |---|---|---|---|---|
-| `wowarmhw.dll` | 唯一的 `msr tpidr_el0, x?` | `D51BD040` 加寄存器号 | `nop`（`D503201F`） | 会覆盖宿主线程指针；32 位代码的 TEB 地址由翻译引擎提供 |
+| `wowarmhw.dll` | the only `msr tpidr_el0, x?` | `D51BD040` plus the register number | `nop` (`D503201F`) | It would overwrite the host's thread pointer; the TEB address for 32-bit code is supplied by the translation engine |
 
-### 3.4 图形合成（已定，M0 通过）
-原样运行 `dwm.exe`、`dwmcore.dll`、`MobileUI.dll`。DirectComposition 的内核半边直接用微软的代码：
-把 `win32kbase.sys` 映射到用户态，只调用其中的合成部分，驱动不打补丁。窗口、消息、输入、D3DKMT 由我们的内核实现。
+### 3.4 Graphics composition (decided, M0 passed)
+`dwm.exe`, `dwmcore.dll` and `MobileUI.dll` run as they are. For the kernel half of DirectComposition, Microsoft's code is used
+directly: `win32kbase.sys` is mapped into user mode and only the composition part in it is called; the driver is not patched.
+Windows, messages, input and D3DKMT are implemented by our kernel.
 
-依据（`research/03-shell.md` 第 11 节，已复现）：单进程 25 项、多进程 10 项检查全部通过；运行时只需要 60 个内核函数，
-其中 37 个要新写；没有直接访问内核结构，没有特权指令。
+Evidence (`research/03-shell.md` section 11, reproduced): all 25 single-process checks and all 10 multi-process checks passed;
+only 60 kernel functions are needed at run time, 37 of which have to be written new; there is no direct access to kernel
+structures and there are no privileged instructions.
 
-- 不采用：自己写合成器（外壳在 dwm 里，会一起消失）；整个 win32k 搬到用户态（254 个内核函数，且要先有输入、PnP、GDI 驱动）。
-- 自己重写资源编组只作为个别资源类型出问题时的局部替换。
-- 我们的内核负责驱动没做的检查：只有 dwm 能建立合成连接；每个进程的未处理提交有配额。
-- M3 已证明真实的 dwmcore 能用这套代码画出画面：它直接翻转主表面，内核把变化部分复制到帧缓冲。
-- 镜像必须保留 `win32kbase.sys`；内核按时间戳核对，换了文件就不启用合成并明确报错。
+- Not adopted: writing our own compositor (the shell is inside dwm and would disappear with it); moving all of win32k into user
+  mode (254 kernel functions, and input, PnP and a GDI driver would have to exist first).
+- Rewriting the marshalling of resources ourselves is only a local replacement, for when individual resource types cause trouble.
+- Our kernel is responsible for the checks that the driver does not make: only dwm can create the composition connection; the
+  unprocessed commits of each process have a quota.
+- M3 has proved that the real dwmcore can draw a picture with this code: it flips the primary surface directly, and the kernel
+  copies the changed part to the framebuffer.
+- The image must keep `win32kbase.sys`; the kernel checks it by its time stamp, and with another file composition is not enabled
+  and a clear error is reported.
 
-渲染先用微软自带的 WARP（CPU 渲染，不涉及指令翻译），保证正确；稳定后再接 PocketNT 的 Vulkan 显示驱动提速。
-**显卡驱动的范围（已定）**：只给 StartHost.exe 用，其他进程（含 dwm）仍用 WARP。类似 Start 的一帧，WARP 要 11 到 14 毫秒、53 到 64 毫秒 CPU 时间；
-驱动在 VM（Mac 的显卡）上要 2.1 到 2.3 毫秒、约 3.4 毫秒 CPU 时间【实测，不代表手机显卡的速度】。
-最大的未知是驱动画好的画面能否交给 dwm 的 WARP 打开，先验证这一点。手机缺少所需 Vulkan 功能、显卡进程被杀或设备丢失时，自动退回 WARP；
-首次设置和安装期间不启动显卡进程（进程数上限）。默认关闭；App 的日志页有开关“用显卡画 Start”，下次启动时以 `POCKETNT_GPU=1` 传给内核。
-虚拟机的显卡缺三项功能（流输出、几何着色器、裁剪距离），严格说达不到 Direct3D 11.0。决定：只对 StartHost.exe 放行，因为试过的界面都用不到；
-一旦它真的用到，创建失败、写日志并退回 WARP，不画错。其他程序仍须功能齐全。
-日志里 `[start] drawn by GPU <名字>` 或 `[start] drawn by WARP, because …` 说明 Start 由谁画。真机上跑过之前保持默认关闭：VM 缺 `VK_KHR_external_memory_fd`，免复制的途径从未运行过。
-含 `pntd3d.dll` 的镜像不能配 2026-12-26 14:45 合并之前的内核（所有程序都会改用显卡，颜色错误），所以两者总是一起发布，App 也总是明确传 `POCKETNT_GPU`。
-**Cortana 磁贴的圆环**：每次回到 Start 动约 32 秒，用 WARP 约占 3 个核（103 核秒），用显卡约 15 核秒【实测，各一次】。Windows 自带的办法是把磁贴改小，圆环就不动；
-默认布局是微软的，不改，由用户长按磁贴自己改。不能靠降低分辨率提速：包里只有 1440x2560 的界面资源。
+Rendering first uses Microsoft's own WARP (rendering on the CPU, no instruction translation involved), to make sure it is correct;
+once that is stable, PocketNT's Vulkan display driver is connected for speed.
+**Scope of the GPU driver (decided)**: only for StartHost.exe; the other processes (including dwm) still use WARP. For a frame
+similar to Start, WARP needs 11 to 14 milliseconds and 53 to 64 milliseconds of CPU time; the driver on a VM (the Mac's GPU) needs
+2.1 to 2.3 milliseconds and about 3.4 milliseconds of CPU time [measured; does not stand for the speed of a phone's GPU].
+The biggest unknown is whether a picture drawn by the driver can be opened by dwm's WARP; that is verified first. When the phone
+lacks Vulkan features it needs, the GPU process is killed or the device is lost, it falls back to WARP automatically;
+during first setup and installation the GPU process is not started (limit on the number of processes). Off by default; the app's
+log page has the switch "Draw Start with the GPU", which is passed to the kernel as `POCKETNT_GPU=1` at the next start.
+The virtual machine's GPU lacks three features (stream output, geometry shaders, clip distance) and strictly speaking does not
+reach Direct3D 11.0. Decision: let it through for StartHost.exe only, because none of the screens tried use them;
+if it ever does use one, creation fails, a log line is written and it falls back to WARP; it does not draw wrongly. Other programs
+must still have the full set of features.
+In the log, `[start] drawn by GPU <name>` or `[start] drawn by WARP, because …` says who draws Start. Until it has run on a real
+phone it stays off by default: the VM lacks `VK_KHR_external_memory_fd`, and the copy-free path has never run.
+An image that contains `pntd3d.dll` must not be combined with a kernel from before the merge of 2026-12-26 14:45 (all programs
+would switch to the GPU, with wrong colours), so the two are always released together, and the app always passes `POCKETNT_GPU`
+explicitly.
+**The ring on Cortana's tile**: it moves for about 32 seconds after each return to Start; with WARP that takes about 3 cores (103
+core-seconds), with the GPU about 15 core-seconds [measured, once each]. Windows' own way is to make the tile smaller, then the
+ring does not move;
+the default layout is Microsoft's and is not changed; the user can change it with a long press on the tile. Lowering the
+resolution cannot be used for speed: the packages only have interface resources for 1440x2560.
 
-屏幕固定为 1440×2560：镜像只有这一套分辨率的外壳资源，给别的尺寸时外壳装载失败（实测 1080×2400 报 0xE0554958）。
-App 按比例缩放画面，居中显示，四周留黑，触摸坐标按同一比例换算。
+The screen is fixed at 1440×2560: the image has shell resources for this one resolution only, and with another size the shell
+fails to load (measured: 1080×2400 gives 0xE0554958).
+The app scales the picture in proportion and shows it centred with black around it; touch coordinates are converted with the same
+ratio.
 
-### 3.5 启动方式（已定）
-按手机的真实顺序走：smss 的工作由内核完成 → wininit → services / lsass → 服务 → dwm（含外壳）→ sihost → Start。
+### 3.5 How it starts (decided)
+In the real order of the phone: the work of smss is done by the kernel → wininit → services / lsass → services → dwm (with the
+shell) → sihost → Start.
 
-外壳启动有四道等待条件，都是 WNF 状态。内核能自己发布 WNF，所以开发时可以逐道人为放行，单独调试后面的部分。
-**放行只作为调试开关存在，验收时必须全部关闭。**
+The start of the shell has four waiting conditions, all of them WNF states. The kernel can publish WNF itself, so during
+development they can be let through by hand one by one, to debug the later parts separately.
+**Letting them through exists only as a debugging switch; for acceptance all of these must be off.**
 
-### 3.6 服务裁剪（已定）
-电话、无线、蓝牙、更新、遥测、测试类服务在注册表中禁用；svchost 按组合并，因为 Android 12 起所有应用的子进程合计默认不超过 32 个
-（VM 上实测：开到 41 个时系统杀掉了 9 个，包括会话主进程）。用户可在开发者选项中关闭该限制，但默认配置必须能在限制内运行。
-名单放在镜像配置里，每项写明理由，不在内核里写死。
+### 3.6 Trimming the services (decided)
+Telephony, wireless, Bluetooth, update, telemetry and test services are disabled in the registry; svchost processes are merged by
+group, because from Android 12 on the child processes of all apps together may by default not be more than 32 (measured on a VM:
+at 41 the system killed 9, the main process of the session among them). The user can turn this limit off in the developer options,
+but the default configuration must be able to run within it.
+The list is in the image's configuration, with a reason for each entry, and is not hard-coded in the kernel.
 
-### 3.7 账户与安全（已定）
-机器 SID 采用镜像 ACL 中写死的 `S-1-5-21-2702878673-795188819-444038987`。令牌内容（能力、包身份）要正确，
-但访问检查先全部放行。后果：Windows 内部没有隔离，隔离只靠 Android 沙盒。
+### 3.7 Accounts and security (decided)
+The machine SID is the one hard-coded in the image's ACLs, `S-1-5-21-2702878673-795188819-444038987`. The contents of tokens
+(capabilities, package identity) have to be right, but access checks let everything through at first. Consequence: there is no
+isolation inside Windows; isolation relies on the Android sandbox alone.
 
-### 3.7 补充：消息与输入（已定）
-窗口消息和 CoreMessaging 在这个系统里都在用户态完成，内核的那一半由注册表值 `EnableMitInputProcessing` 控制，
-镜像和全部 875 份组件清单都没有设置它。因此不搬 win32kbase/win32kmin 的输入代码（408 个内核导入），
-只自己写 ISM 读取触摸设备用的十来个 `NtRIM*`。**不要在镜像里设置这个值**，否则整套内核输入都成为必需。依据见 `research/08-input.md`。
+### 3.7 Supplement: messages and input (decided)
+In this system, window messages and CoreMessaging both work in user mode. The kernel's half is controlled by the registry value
+`EnableMitInputProcessing`, which neither the image nor any of the 875 component manifests sets. So the input code of
+win32kbase/win32kmin (408 kernel imports) is not brought over; we only write the ten or so `NtRIM*` that ISM uses to read the
+touch device. **Do not set this value in the image**, otherwise the whole of kernel input becomes necessary. For the evidence see
+`research/08-input.md`.
 
-### 3.7a 进程死亡（已定）
-内核状态由各进程直接修改共享内存，进程若在内核调用中途被 SIGKILL，锁可以恢复，但数据可能只改了一半
-（M0 实测：反复创建和共享资源时，约每 1150 次中途被杀就让合成器崩溃一次；在调用边界结束则 12 万次无一失败）。因此：
+### 3.7a Death of a process (decided)
+The kernel's state is changed by each process directly in shared memory. If a process is killed with SIGKILL in the middle of a
+kernel call, the locks can be recovered, but the data may be only half changed (measured in M0: when resources were created and
+shared over and over, about one kill in 1150 in the middle of a call made the compositor crash; ended at call boundaries, not one
+of 120,000 failed). Therefore:
 
-1. 我们自己结束进程时一律等到内核调用边界，不对正在内核中的线程发 SIGKILL。这覆盖 `NtTerminateProcess`、作业结束和关机。
-2. 每个线程在共享内存里标记“是否在内核调用中”以及所持的锁。
-3. 进程被 Android 杀死时，会话宿主检查标记：都不在调用中，按正常流程清理；否则恢复锁，记录原因，**整个 Windows 重新开机**。
-   真机也是这样：`sihost` 被系统标为关键进程，它结束时真机会重启；实测图形会话结束后，LaunchAppSvc 没有再启动 dwm。
-   内核不自己重建 dwm。关键进程意外结束走同一条路。App 收到重启信号后重新开机，3 分钟内超过 3 次就停下并显示原因。
-4. 清理由会话宿主的专用线程做，不能由合成线程做。
-5. 更新共享结构时按“中途被杀只会泄漏、不会多释放”的顺序写。
+1. When we end a process ourselves, we always wait for the boundary of a kernel call, and send no SIGKILL to a thread that is in
+   the kernel. This covers `NtTerminateProcess`, the end of a job, and shutdown.
+2. Every thread marks in shared memory whether it is "in a kernel call" and which locks it holds.
+3. When a process is killed by Android, the session host looks at the marks: if none of its threads was in a call, it cleans up in
+   the normal way; otherwise it recovers the locks, logs the reason, and **all of Windows starts again**.
+   A real phone does the same: `sihost` is marked by the system as a critical process, and a real phone restarts when it ends;
+   measured: after the graphics session ended, LaunchAppSvc did not start dwm again.
+   The kernel does not rebuild dwm itself. An unexpected end of a critical process goes the same way. The app starts Windows again
+   when it gets the restart signal; after more than 3 times within 3 minutes it stops and shows the reason.
+4. Cleaning up is done by a dedicated thread of the session host; the composition thread must not do it.
+5. Updates of shared structures are written in an order in which "being killed halfway can only leak, never release too much".
 
-**数据不因强杀而损坏**：Android 可能随时同时杀掉所有进程，所以要求已落盘的数据库始终完好。
-ESE 把数据库只读映射，再用 `NtProtectVirtualMemory` 把个别页面改成写时复制，自己算好校验后才写回。
-内核必须让这些页面只属于该进程；旧内核让改动直接进了文件，强杀后 `pacman.edb` 的校验就错，系统再也起不来【实测】。
-已在 `vm.cpp` 修正，由测试 `view` 覆盖。在相同的 12 个随机时刻强杀并逐页核对校验【实测，adb shell 下】：
-修正前 12 次检查全部发现坏页，一份磁盘报废；修正后 12 次强杀，坏页为 0，每次都能再进 Start。
-**未覆盖**：断电（Android 自己的文件缓存也丢失）；真机。旧内核开过机的磁盘可能已经损坏，要重装。
+**Data is not damaged by a forced kill**: Android may kill all processes at once at any time, so databases that are on the drive
+must be intact at all times.
+ESE maps the database read-only, then uses `NtProtectVirtualMemory` to make individual pages copy-on-write, and writes them back
+only after it has computed their checksums.
+The kernel must make these pages belong to that process alone; the old kernel let the changes go straight into the file, so after
+a forced kill the checksums of `pacman.edb` were wrong and the system never came up again [measured].
+This is corrected in `vm.cpp` and covered by the test `view`. Forced kills at the same 12 random moments, with every page's
+checksum verified [measured, under adb shell]:
+before the correction, all 12 checks found bad pages and one drive was ruined; after it, 12 forced kills, 0 bad pages, and Start
+was reached again every time.
+**Not covered**: power loss (Android's own file cache is lost, too); a real phone. A drive that was started with the old kernel
+may already be damaged and has to be reinstalled.
 
-### 3.7b 受保护进程（已定）
-有的系统服务在微软的注册表里标着 `LaunchProtected = 2`，不在受保护进程里就以“拒绝访问”退出，应用包注册要靠它。
-因此内核实现这项 NT 功能：保护级别由创建者按系统配置请求，只给未改动的系统文件；级别低的进程打开它时只得到 ntoskrnl 允许的有限权限。
-比真机弱的地方：Android 一侧能读到所有内存。Start 不依赖这一项，它由 pacman 注册。
+### 3.7b Protected processes (decided)
+Some system services are marked `LaunchProtected = 2` in Microsoft's registry and exit with "access denied" when they are not in a
+protected process; the registration of app packages depends on them.
+So the kernel implements this NT feature: the protection level is requested by the creator according to the system's
+configuration, and given only to unmodified system files; a process with a lower level that opens it gets only the limited rights
+that ntoskrnl allows.
+Where it is weaker than a real phone: the Android side can read all memory. Start does not depend on this; it is registered by
+pacman.
 
-**商店应用的许可（已定）**：由商店分发的应用（计算器、闹钟等 26 个）启动前需要许可证，许可证只有微软的商店能给。
-WinDroid 不绕过这一点：不改微软的文件，不提取密钥，不伪造许可证，也不替 Windows 作答（内核对 `NtQuerySystemInformation` 的 0x86 类回答“不支持”）。所以这些应用不能启动。
-常用功能由自写的 ARM64 应用代替（3.11）；用户自己编写的或开源的应用可以经“开发者选项”安装（3.9）。系统自带的 ARM64 应用（设置、文件管理器）不受影响。
+**Licences of Store apps (decided)**: apps distributed by the Store (26 of them, such as Calculator and Alarms) need a licence
+before they start, and only Microsoft's Store can give it.
+WinDroid does not get around this: it does not change Microsoft's files, does not extract keys, does not forge licences, and does
+not answer in Windows' place (the kernel answers "not supported" to class 0x86 of `NtQuerySystemInformation`). So these apps
+cannot start.
+ARM64 apps of our own take over the common functions (3.11); apps that users wrote themselves, or open-source ones, can be
+installed through "For developers" (3.9). The ARM64 apps that come with the system (Settings, File Explorer) are not affected.
 
-### 3.7c 网络防护（已定）
-应用包服务要求 Windows 防火墙服务在运行，所以内核提供一个最小的过滤平台设备让它启动。它保存规则，但规则不作用于套接字，日志会写明。
-真正的防护由我们的套接字层做：默认只接受本机的连接，外来的 TCP 连接和没有请求过的 UDP 数据报一律丢弃，比手机原来的入站规则更严；出站不限制。
-现状（App 内实测）：没有监听的 TCP 端口，只有名称发现用的 UDP 5353。
+### 3.7c Network protection (decided)
+The app package service requires the Windows firewall service to be running, so the kernel provides a minimal filtering platform
+device that lets it start. It stores the rules, but the rules have no effect on sockets; the log says so clearly.
+The real protection is done by our socket layer: by default it accepts only connections from this device, and drops all TCP
+connections from outside and all UDP datagrams that were not asked for, which is stricter than the phone's original inbound rules;
+outbound traffic is not restricted.
+Current state (measured in the app): no listening TCP ports, only UDP 5353 for name discovery.
 
-### 3.7d 代码签名（已定）
-内核对代码完整性选项（`NtQuerySystemInformation` 0x67）回答 0：镜像的启动配置没有打开测试签名或飞行签名。
-后果是 6 个用开发根证书签名的包登记失败（CloudExperienceHost、AAD.BrokerPlugin、MiracastView、DevicesFlow、MicrosoftEdge、PrintDialog）。
-安装包里唯一的 `ci.dll` 是测试版，它会自己打开飞行签名，并让 wintrust 接受微软的测试根证书；镜像不含它，我们也不照它回答。
-依据见 `research/06-provisioning.md`。
-**开发者模式的先后（已定）**：镜像不设 `AllowDevelopmentWithoutDevLicense`。它若在 Windows 装自己的应用时已经打开，这 6 个包就不再因签名被拒绝：AAD.BrokerPlugin 登记成功，另外 5 个在后面以 `0x800413A0` 失败
-【实测，同一个镜像、内核和 setup.exe，只差这个值】。所以由服务 W10MApps（1.3.2 起）在 Windows 自己的应用装完、oobe 记下安装程序已结束之后打开一次，再登记我们的应用；用户以后关掉就保持关闭。
-【实测，各一次】在写“设置”的磁贴时和登记我们第一个应用时强杀，下一次启动之后都是 133 个包加我们的 6 个，没有那 6 个中的任何一个。
-第一种情形又在 0.7 的镜像上走了一次，C: 盘没有任何手工改动，结果相同。没有见过的是：在第二种情形里由“开始屏幕就绪”来启动服务（那要等用户自己走完设置页），测试里是用 `sc start` 启动的。
+### 3.7d Code signing (decided)
+The kernel answers 0 for the code integrity options (`NtQuerySystemInformation` 0x67): the image's boot configuration turns on
+neither test signing nor flight signing.
+The consequence is that 6 packages signed under a development root certificate fail to register (CloudExperienceHost,
+AAD.BrokerPlugin, MiracastView, DevicesFlow, MicrosoftEdge, PrintDialog).
+The only `ci.dll` in the installation packages is a test version, which turns on flight signing by itself and makes wintrust
+accept Microsoft's test root certificate; the image does not contain it, and we do not answer the way it does.
+For the evidence see `research/06-provisioning.md`.
+**When developer mode is turned on (decided)**: the image does not set `AllowDevelopmentWithoutDevLicense`. If it is already on
+while Windows installs its own apps, these 6 packages are no longer refused because of their signature: AAD.BrokerPlugin registers
+successfully, and the other 5 fail later with `0x800413A0` [measured, same image, kernel and setup.exe, differing only in this
+value]. So the service W10MApps (from 1.3.2 on) turns it on once, after Windows' own apps are installed and oobe has recorded that
+the installer has ended, and then registers our apps; if the user turns it off later, it stays off. [measured, once each] Forced
+kills while the tile of Settings was being written and while our first app was being registered: after the next start there were
+133 packages plus our 6 both times, and none of those 6. The first case was run once more on the image of 0.7, with no manual
+change to the C: drive, with the same result. Not seen: the service being started by "Start is ready" in the second case (that has
+to wait until the user has gone through the setup pages); in the test it was started with `sc start`.
 
-**文件权限（已并入内核，只记录不拒绝；随 0.6 版）**：到 0.5 版为止内核没有使用镜像里 `security.tsv` 记录的文件权限，没有自己权限记录的文件对所有 Windows 程序开放。
-做法：`w10m-image` 另写一份二进制 `security.bin`（731 种权限和路径索引，约 0.5 MB，所有进程只读共享）；打开文件时先看文件自己的权限，再查表，再看目录传下来的；实测每次多 1.2 微秒，注册表文件 2.0 微秒。`security.tsv` 只留在开发机上作来源，不再打进安装包；缺 `security.bin` 时内核不检查，并在日志写 `[files] THE RIGHTS OF FILES ARE NOT KNOWN: 原因`。
-新文件的权限立即写在文件上。App 内实测（2026-12-26，全新 4 核虚拟机）：从零安装 116 秒装完 43 个包、91 个应用，子进程峰值 28，与 0.5 版相同；日志记下 10 次会被拒绝的访问，没有崩溃或重启。
-先只记录不拒绝（`POCKETNT_FILES=log`），每一条拒绝都有解释后才执行，执行单独作为一版发布。用户资料夹以下不让没有相应能力的应用读取。
-只对从首次开机起就由新内核管理的磁盘有效（根目录上有标记）。0.4、0.5 版的磁盘照旧能用，但不检查：旧内核对没有权限记录的文件回答“所有人可做任何事”，Windows 的程序又把它写回了文件
-（一块 0.5 版磁盘上 3,037 份权限中有 2,699 份含有它），原来的权限无法复原，硬算会让设置向导写不了自己的目录【实测】。要得到文件权限，须重置磁盘。
-共享内存：会话的共享内存在每个进程里都可写，刻意绕过内核的程序可借此改身份、伪造触摸、在别的进程里运行代码（读代码得出，02-kernel.md §25）；只读映射也挡不住，真正的边界是 Android 的应用沙箱。0.7 版不改，以后为稳定性给 user32 只读视图。
-常用操作 10 次会话中共 23 种会被拒绝的访问，打开拦截前要逐条说明原因。注意：以 `POCKETNT_FILES=off` 启动一次，磁盘的标记就永久失去（App 从不这样启动）。
-它不能做到的：所有 Windows 进程在 Android 看来是同一个用户，所以它让程序的行为与真机一致，但挡不住绕过我们内核的代码。对象（事件、内存区、进程、目录、端口、令牌）的权限已执行。
-**代表客户端行事的级别**：0.5 版忽略了客户端给服务设的限度（只许辨认身份），总是给足；修复已写好，随下一版发布。
+**File permissions (merged into the kernel, only logs and does not refuse; released with 0.6)**: up to version 0.5 the kernel did
+not use the file permissions recorded in the image's `security.tsv`, and files without a permission record of their own were open
+to all Windows programs.
+How it works: `w10m-image` also writes a binary `security.bin` (731 kinds of permissions and an index of paths, about 0.5 MB,
+shared read-only by all processes); when a file is opened, the file's own permissions are looked at first, then the table, then
+what is inherited from the folder; measured cost 1.2 microseconds more each time, 2.0 microseconds for registry files.
+`security.tsv` stays only on the development machine as the source and no longer goes into the installation package; without
+`security.bin` the kernel does not check, and writes `[files] THE RIGHTS OF FILES ARE NOT KNOWN: reason` into the log. The
+permissions of a new file are written on the file at once. Measured in the app (2026-12-26, brand-new virtual machine with 4
+cores): an installation from nothing took 116 seconds for 43 packages and 91 apps, with a peak of 28 child processes, the same as
+version 0.5; the log recorded 10 accesses that would be refused, and there were no crashes or restarts.
+At first it only logs and does not refuse (`POCKETNT_FILES=log`); enforcement comes only when every refusal has an explanation,
+and is released as a version of its own. Apps without the corresponding capability are not allowed to read below the user's
+profile folder.
+It works only for drives that have been managed by the new kernel since their first start (there is a mark in the root folder).
+Drives of versions 0.4 and 0.5 can be used as before, but are not checked: for files without a permission record the old kernel
+answered "everyone may do anything", and Windows' programs wrote that back onto the files (on one drive of version 0.5, 2,699 of
+3,037 permission records contained it). The original permissions cannot be restored, and calculating with them anyway would keep
+the setup wizard from writing to its own folder [measured]. To get file permissions, the drive has to be reset.
+Shared memory: the session's shared memory is writable in every process, and a program that deliberately bypasses the kernel can
+use it to change its identity, forge touches and run code in other processes (found by reading the code, 02-kernel.md §25);
+read-only mappings would not stop it either, the real boundary is Android's app sandbox. Version 0.7 does not change this; later
+user32 gets a read-only view, for stability.
+In 10 sessions of common operations there were 23 kinds of accesses that would be refused; before blocking is turned on, the
+reason for each has to be explained. Note: one start with `POCKETNT_FILES=off` and the drive loses its mark for good (the app
+never starts that way).
+What it cannot do: to Android, all Windows processes are the same user, so it makes programs behave as on a real phone, but it
+cannot stop code that bypasses our kernel. The permissions of objects (events, sections, processes, directories, ports, tokens)
+are already enforced.
+**Level of acting on behalf of a client**: version 0.5 ignored the limit a client sets for a service (identification only) and
+always gave the full level; the fix is written and comes with the next release.
 
-### 3.7e 每台设备自己的秘密（已知弱点）
-账户数据库在制作镜像时用微软的离线代码生成一次，因此同一个镜像的所有安装共用引导密钥、机器 SID 和策略密钥。
-首次开机产生的秘密（DPAPI、服务账户密码、主密钥）每次安装各不相同，不进镜像。
-只供自己使用时可以接受；若以后要给别人用，需要在首次开机前于设备上重新生成。`w10m-image verify` 会拒绝带有用户答复或本机秘密的镜像。
+### 3.7e Secrets of each device (known weakness)
+The account database is generated once, when the image is made, with Microsoft's offline code, so all installations of the same
+image share the boot key, the machine SID and the policy keys.
+The secrets that arise at the first start (DPAPI, passwords of service accounts, master keys) are different for each installation
+and do not go into the image. That is acceptable as long as it is only for our own use; if others are to use it later, they have
+to be generated anew on the device before the first start. `w10m-image verify` refuses an image that carries a user's answers or a
+machine's secrets.
 
-### 3.8 应用注册（已定方向）
-包里没有任何应用数据库，真机由首次启动生成。我们在开发机上的测试环境里完整跑一次首次启动，把得到的数据库打进 APK，
-手机上不重复这一过程。前提是预配流程能在我们的内核上跑通（M7）。
+### 3.8 App registration (direction decided)
+The packages contain no app database at all; a real phone generates it at its first start. We run a complete first start in the
+test environment on the development machine and put the resulting databases into the APK;
+the phone does not repeat this. The precondition is that the provisioning process can run through on our kernel (M7).
 
-### 3.9 存储与 APK（已定）
-Windows 文件用自写的上下文混合编码器压缩（`crates/w10m-pack`），作为**不再压缩的资源**放进 APK，首次启动解包到应用私有目录，不联网。
-按“体积最小”的要求选定，依据是 `core` 配置（2015 MB）的实测：
+### 3.9 Storage and APK (decided)
+Windows' files are compressed with a context-mixing coder of our own (`crates/w10m-pack`), put into the APK as an **asset that is
+not compressed again**, and unpacked into the app's private folder at the first start, without using the network.
+It was chosen for "smallest size"; the basis is a measurement of the `core` configuration (2015 MB):
 
-| 方法 | 大小 | 解压时间（宿主机） |
+| Method | Size | Time to unpack (host) |
 |---|---|---|
-| tar + xz -9e | 613 MB | 23 秒 |
-| w10m-pack + LZMA | 498 MB | 9 秒 |
-| **w10m-pack + 新编码器** | **430 MB** | 357 秒 |
+| tar + xz -9e | 613 MB | 23 seconds |
+| w10m-pack + LZMA | 498 MB | 9 seconds |
+| **w10m-pack + new coder** | **430 MB** | 357 seconds |
 
-代价是首次启动要等几分钟：测试 VM 上 325 秒，内存峰值 1.18 GB，手机上可能更久。打包工具保留 `--codec lzma`，
-以后若更看重首次启动速度，换一个参数即可，APK 增大 68 MB。
+The price is a wait of several minutes at the first start: 325 seconds on the test VM, with a memory peak of 1.18 GB; it may be
+longer on a phone. The packing tool keeps `--codec lzma`; if the speed of the first start matters more later, changing one
+parameter is enough, and the APK grows by 68 MB.
 
-每个块独立、有 SHA-256，每个文件有 CRC-32；中断后可继续，全部完成后才改名生效。
-**首次启动被中断**：盘上有注册表日志而没有“可用”标记时，按包的索引修复：删多余的，补缺的，通常不用解压（App 内实测 0.6 秒）。
-**应用更新**：按“旧包、新包、现状”三方比较，只换镜像改过的文件；hive 换新，日志保留，所以 `C:\Data` 和用户设置不丢。
-SAM、SECURITY 和引导密钥始终保留旧的。规则和测试见 `research/05-app-packaging.md` 第 7 节。
-**处理器功能（0.6 版的已知问题，0.7 版修）**：内核向 Windows 报告的处理器功能是固定列表。没有 AES 指令的手机上，Windows 的加密库会照样使用它，预计无法启动；有 AES 和 CRC32 的手机不受影响。改为按手机实际情况报告，规则照 15254 的 ntoskrnl。
-**32 位转发 DLL**：微软的镜像只有 ARM64 的 17 个转发 DLL（`System32\forwarders`），直接链接 kernel32.dll、version.dll 等的 32 位程序无法启动。`Windows\SysArm32\forwarders` 里的 17 个是我们写的（`kernel/driver/forwarders`），
-只有转发、127 个与 ARM64 原版一样只返回常数的函数、1 个推断的转发（`__C_specific_handler`，依据是 Rhenium 的导入表）；镜像缺的函数不写替代品，列在 `left-out.txt`。
-**Z: 盘（0.5 版的缺口，0.6 版已关闭，测试 `outside` 约 690 个名字全部走不出去）**：内核把整个 Android 文件系统映射为 Z:，原为开发方便。App 里它只是不列出，按路径仍能打开，因此 Windows 程序可绕过文件权限读写 App 自己的私有文件（注册表日志、映像副本、内核日志）。
-App 没有申请存储权限，所以经它碰不到用户的照片和其他应用的数据。改为默认没有 Z:，只有开发用的开关才打开；任何 NT 路径（卷名、`..`、程序自建的符号链接）都不得走出给定的盘，并有测试。
-**声音（方案已定，未实现）**：到 0.5 版为止任何程序都没有声音。微软的音频部件（MMDevAPI、AudioSes、AudioSrv、AudioEndpointBuilder、PhoneAudioSvc、audiodg）全部原样保留，不用 PocketNT 的 `pntaudio.dll` 替换。
-最底层用 Windows 自己的机制：我们写一个“音频端点插件”，由 audiodg 加载，把混好的声音经共享内存交给 App，App 用 AAudio 播放；独立的 `pntsound` 进程取消。
-内核的即插即用部分（`nt/pnp.cpp`）要能报告这个设备，目前一律回答“没有设备”。只做输出：没有录音设备，App 不申请麦克风权限。`EnableProtectedAudioDG` 保持镜像原样（未设置）；要求受保护音频通道的程序得到 Windows 自己的拒绝。
-音量键在 Windows 画面在前时交给 Windows。Android 对所有应用合计只允许 32 个子进程，声音不得抬高首次开机的峰值 28。
-未验证的风险：audiodg 是否接受插件只从代码读出；插件被拒时改在内核里模拟声卡驱动，须另行决定。
-**文件进出**（`SharedFiles.kt`，随 0.6 版）：App 把 `C:\Data\Users\Public`（文档、下载、音乐等）作为一个位置放进手机自带的“文件”应用，双向可拷；首次开机完成前不出现。
-只有系统的文件选择器能访问（`MANAGE_DOCUMENTS`），其他应用只拿到用户选中的那一个。不能经 `..` 或符号链接走出这个文件夹；Windows 不允许的文件名自动改写。
-检查：开发版 `am instrument -w run.w10m.app.dev/run.w10m.app.FilesCheck`，20 项通过。
-**用户安装应用**【实测】：在“设置”→“更新和安全”→“开发者选项”里选“旁加载应用”（要先点开作者的 `.cer`）或“开发者模式”，再在文件资源管理器里点 `.appx`，依赖的框架包要先点。
-开发者模式不检查签名者是否可信，任何签名的包都会装，也没有警告。安装失败时常常没有任何提示：缺框架包或签名者不受信任时，Windows 只写事件日志，不弹提示，这是它自己的行为，不是我们丢了提示【读代码，未与真机对照】。
-**App 向内核报告手机状态**（`Device.kt`，经屏幕套接字，每次连接后全部重发，变化时再发；内核忽略不认识的行）：
-`B 电量 接电 充电`（没有电池时电量为 -1，Windows 得到“没有电池”而不是 0%）；`N 类型 计费 已验证 接口 序号`（地址由内核自己读，行有变化就通知 Windows）；
-`Z 时区`（“自动设置时区”开着时跟随 Android，用户在 Windows 里选过后以用户为准）。Windows 不能改手机时钟。
-**不预先装好应用（已定）**：曾考虑把首次开机的结果直接做进镜像。现在首次安装只要 1 到 2 分钟，且与设置向导同时进行，预装会增大 APK，
-还要处理每台设备自己的秘密，所以产品不用；工具保留，供很慢的手机选用。
-**安装中途被杀**：`POCKETNT.SETUP` 之前，App 把盘恢复原状；之后不重置磁盘，由 Windows 自己接着装，从头再走一遍列表。代价是少两三条旧式链接（`ms-cortana:` 等），没有发现影响。
-**会丢失的应用与修复（已定，0.7 起）**：Windows 先写磁贴，再结束 StateRepository 里的登记。恰好在两者之间被杀（“设置”实测为写下磁贴后 150 到 300 毫秒以内），下次登记会碰到旧磁贴而失败（`0x80070127`），再下一次才成功。
-- 从 `C:\Windows\SystemApps` 登记的系统应用，安装程序每次启动只试一次，所以会丢：`POCKETNT.SETUP` 之后登记的 9 个，逐个瞄准这一刻强杀，9 个都在下次启动时失败【实测】。0.6.1 也有这个问题。
-- 从安装包来的应用（商店类）不需要修复：Windows 自己先接着装，失败一次，随后安装程序再装就成功，6 个都在下一次启动里回来【实测】。
-- 修复：服务 W10MApps 用 Windows 自己的 `RegisterPackageAsync` 补上缺少的系统应用，最多试两次，只登记缺的（重复登记会丢旧式链接）；全部都在才写 `AppsComplete`，内核据此写 `POCKETNT.APPS`（02 文档第 5 节，11 文档）。
-  这 10 个系统应用用户都不能卸载（问过 Windows 的包管理器），所以旧盘上缺了也可以补。商店类的不补，分不清是丢失还是用户卸载的。
-- 我们自己的应用也会遇到同一个旧磁贴。第一次登记时被杀，1.3.0 会从此把它当作“用户卸载了”；1.3.1 在同一次启动里试两次，失败后保留“没做完”的标记，三次启动都失败才放下它，等下一个新版本。
-  【实测，setup-1.3.1-rc1，每种一次】六个里的第一个、最后一个在写磁贴时被杀，以及第二次尝试时又被杀：下一次启动都补齐。用 Windows 自己的调用卸载的应用不会回来，镜像里有了更新的版本也不会。
-  更新途中被杀 6 次：旧版本一直在，下一次启动换成新版本，数据文件不变。没有试过：用手指在屏幕上卸载，和卸载途中被杀。
-- 端到端【实测】：一块盘上 9 个应用各中断一次，服务自己登记时再中断一次，最后应用列表与完整安装相同（安装程序和服务由脚本启动）。
-  另一块盘走用户的路：只按欢迎页和区域页的“下一步”，oobe 自己启动安装程序；写“设置”的磁贴时全部强杀；下次启动 oobe 回到许可页并再次启动安装程序，服务随后补上“设置”，133 个包齐全，没有任何手动步骤。
-**pacmanserver 的崩溃**：微软自己的重复释放，只在更新已登记的内置应用时被中断才会遇到；正常完成首次启动的盘上没有见过。崩溃一次后恢复，重放 6 次都是如此（02 文档第 5 节）。App 仍保留自动重启：3 分钟内最多 8 次（首次设置期间）或 5 次，每次显示一条短提示。
-**未解决**：更新改变了应用包时不会自动重新登记。
+Every block is independent and has a SHA-256, every file has a CRC-32; after an interruption it can continue, and only when
+everything is complete is it renamed and becomes valid.
+**First start interrupted**: when the drive has a registry journal but no "usable" mark, it is repaired from the pack's index:
+what is extra is deleted and what is missing is added, usually without unpacking (measured in the app: 0.6 seconds).
+**App updates**: "old pack, new pack, current state" are compared three ways and only files that the image has changed are
+replaced; hives are replaced by the new ones and the journal is kept, so `C:\Data` and the user's settings are not lost.
+SAM, SECURITY and the boot key always stay the old ones. For the rules and tests see `research/05-app-packaging.md` section 7.
+**Processor features (known problem of version 0.6, to be fixed in 0.7)**: the processor features that the kernel reports to
+Windows are a fixed list. On a phone without AES instructions, Windows' cryptography library would use them all the same, and is
+expected not to start; phones with AES and CRC32 are not affected. This changes to reporting what the phone really has, by the
+rules of 15254's ntoskrnl.
+**32-bit forwarder DLLs**: Microsoft's image has only the 17 forwarder DLLs for ARM64 (`System32\forwarders`), so 32-bit programs
+that link directly to kernel32.dll, version.dll and so on cannot start. The 17 in `Windows\SysArm32\forwarders` are written by us
+(`kernel/driver/forwarders`), and hold only forwards, 127 functions that only return a constant, like the ARM64 originals, and 1
+inferred forward (`__C_specific_handler`, based on the import table of Rhenium); for functions that the image lacks no substitutes
+are written, they are listed in `left-out.txt`.
+**The Z: drive (a gap of version 0.5, closed in version 0.6; in the test `outside`, none of about 690 names gets out)**: the
+kernel mapped the whole Android file system as Z:, originally for convenience in development. In the app it was only not listed
+and could still be opened by path, so Windows programs could bypass the file permissions and read and write the app's own private
+files (registry journal, copies of images, kernel log).
+The app has not requested the storage permission, so the user's photos and the data of other apps could not be reached through it.
+This changes to having no Z: by default, only a development switch turns it on; no NT path (volume names, `..`, symbolic links
+made by programs) may lead out of the given drives, and there are tests for it.
+**Sound (implemented since, see 02 §26; this was the design)**: up to version 0.5 no program has any sound. Microsoft's audio parts (MMDevAPI,
+AudioSes, AudioSrv, AudioEndpointBuilder, PhoneAudioSvc, audiodg) are all kept as they are, and not replaced by PocketNT's
+`pntaudio.dll`.
+The lowest layer uses Windows' own mechanism: we write an "audio endpoint plug-in", loaded by audiodg, which hands the mixed sound
+to the app through shared memory, and the app plays it with AAudio; the separate `pntsound` process is dropped.
+The Plug and Play part of the kernel (`nt/pnp.cpp`) has to be able to report this device; at present it always answers "no
+device". Output only: there is no recording device, and the app does not ask for the microphone permission.
+`EnableProtectedAudioDG` stays as in the image (not set); programs that require a protected audio path get Windows' own refusal.
+The volume keys go to Windows while Windows' screen is in front. Android allows only 32 child processes for all apps together, so
+sound must not raise the peak of 28 at the first start.
+Unverified risk: that audiodg accepts the plug-in is only read from code; if the plug-in is refused, a sound card driver would be
+simulated in the kernel instead, which needs a decision of its own.
+**Files in and out** (`SharedFiles.kt`, with version 0.6): the app puts `C:\Data\Users\Public` (documents, downloads, music and so
+on) as a location into the phone's own Files app, for copying in both directions; it does not appear until the first start is
+complete.
+Only the system's file picker can access it (`MANAGE_DOCUMENTS`); other apps get only the one file that the user selected. `..`
+and symbolic links cannot lead out of this folder; file names that Windows does not allow are changed automatically.
+Check: in the development version, `am instrument -w run.w10m.app.dev/run.w10m.app.FilesCheck`, 20 items passed.
+**Users installing apps** [measured]: choose "Sideload apps" (the author's `.cer` has to be opened first) or "Developer mode" in
+Settings → Update & security → For developers, then tap the `.appx` in File Explorer; the framework packages it depends on have to
+be tapped first.
+Developer mode does not check whether the signer is trusted: a package with any signature is installed, and there is no warning.
+When an installation fails there is often no message at all: if a framework package is missing or the signer is not trusted,
+Windows only writes an event log entry and shows no message; that is its own behaviour, not a message that we lost [read from
+code, not compared with a real phone].
+**The app reports the phone's state to the kernel** (`Device.kt`, through the screen socket; everything is sent again after each
+connection, and then again when it changes; the kernel ignores lines it does not know):
+`B level plugged charging` (without a battery the level is -1, and Windows gets "no battery" instead of 0%);
+`N type metered validated interface number` (the kernel reads the addresses itself, and informs Windows whenever the line
+changes);
+`Z time zone` (follows Android while "Set time zone automatically" is on; once the user has chosen one in Windows, the user's
+choice counts). Windows cannot change the phone's clock.
+**Apps are not installed in advance (decided)**: it was once considered to put the result of a first start directly into the
+image. Now the first installation takes only 1 to 2 minutes and runs at the same time as the setup wizard, while installing in
+advance would make the APK larger and would mean dealing with the secrets of each device, so the product does not do it; the tool
+is kept as an option for very slow phones.
+**Killed in the middle of an installation**: before `POCKETNT.SETUP`, the app restores the drive to its original state; after it,
+the drive is not reset, and Windows itself continues the installation, going through the list once more from the beginning. The
+price is two or three missing legacy links (`ms-cortana:` and so on); no effect of that has been found.
+**Apps that get lost, and the repair (decided, from 0.7 on)**: Windows first writes the tile and then finishes the registration in
+the StateRepository. If it is killed exactly between the two (for Settings, measured as up to 150 to 300 milliseconds after the
+tile is written), the next registration runs into the old tile and fails (`0x80070127`), and only the one after that succeeds.
+- For system apps registered from `C:\Windows\SystemApps`, the installer tries only once per start, so they get lost: of the 9
+  that are registered after `POCKETNT.SETUP`, each was killed by force at exactly this moment, and all 9 failed at the next start
+  [measured]. 0.6.1 has this problem, too.
+- Apps that come from installation packages (the Store kind) need no repair: Windows first continues the installation itself and
+  fails once, then the installer installs it again and succeeds; all 6 came back within the next start [measured].
+- The repair: the service W10MApps adds missing system apps with Windows' own `RegisterPackageAsync`, with at most two attempts,
+  and registers only what is missing (registering again would lose legacy links); only when all are there does it write
+  `AppsComplete`, and on that basis the kernel writes `POCKETNT.APPS` (document 02 section 5, document 11).
+  Users cannot uninstall any of these 10 system apps (Windows' package manager was asked), so they can be added on old drives
+  where they are missing, too. Those of the Store kind are not added, because it cannot be told whether they were lost or
+  uninstalled by the user.
+- Our own apps run into the same old tile. If the first registration is killed, 1.3.0 treats the app as "uninstalled by the user"
+  from then on; 1.3.1 tries twice within the same start, keeps the mark "not finished" after a failure, and gives the app up only
+  after three starts have failed, until the next new version.
+  [measured, setup-1.3.1-rc1, once each] The first and the last of the six killed while the tile was written, and killed again
+  during the second attempt: all were completed at the next start. An app uninstalled with Windows' own call does not come back,
+  even when the image has a newer version. Killed 6 times in the middle of an update: the old version was there all the time, the
+  next start changed it to the new version, and the data files did not change. Not tried: uninstalling with a finger on the
+  screen, and being killed in the middle of an uninstall.
+- End to end [measured]: on one drive, 9 apps were interrupted once each, and then the service once more during its own
+  registration; in the end the app list was the same as after a complete installation (installer and service were started by a
+  script).
+  Another drive went the user's way: only "Next" on the welcome page and the region page was pressed, and oobe started the
+  installer itself; everything was killed by force while the tile of Settings was written; at the next start oobe returned to the
+  licence page and started the installer again, the service then added Settings, and all 133 packages were there, without any
+  manual step.
+**The crash of pacmanserver**: a double free of Microsoft's own, met only when the update of a built-in app that is already
+registered is interrupted; it has not been seen on drives that finished their first start normally. It recovers after one crash;
+that was so in all 6 replays (document 02 section 5). The app still keeps the automatic restart: at most 8 times (during first
+setup) or 5 times within 3 minutes, with a short notice each time.
+**Open**: when an update changes an app package, it is not registered again automatically.
 
-### 3.10 ARM32 应用（已定，与 Start 并行）
-已并入主内核（`kernel/src/wow/`），32 位命令行程序可用；引擎让 APK 增大约 0.35 MB【实测】。
-内核在 `wowarmhw.dll` 的唯一入口 `svc #0xffff` 处换成翻译引擎，`wow64.dll`、`wow64win.dll` 和 32 位 DLL 保持原样。
-先用 dynarmic；性能不达标再自研 Rust 翻译器。引擎代码与主路径隔离，ARM64 进程不加载它。
+### 3.10 ARM32 apps (decided, in parallel with Start)
+Merged into the main kernel (`kernel/src/wow/`); 32-bit command-line programs work; the engine makes the APK about 0.35 MB larger
+[measured]. The kernel switches to the translation engine at the only entrance of `wowarmhw.dll`, `svc #0xffff`; `wow64.dll`,
+`wow64win.dll` and the 32-bit DLLs stay as they are.
+dynarmic comes first; only if its performance is not enough will we develop a Rust translator of our own. The engine's code is
+separate from the main path, and ARM64 processes do not load it.
 
-### 3.11 进程数上限（2026-12-27，真机反馈之后）
-0.6 在真机上“大多数应用打不开”。在虚拟机的 App 里逐项点开应用列表（35 项，用日志里的包名核对每次点击）【实测】：
-- 28 项商店应用：点开后 Windows 不创建进程，也不显示提示，停在列表。原因是没有许可证（3.7b）。
-- 7 项系统应用（Cortana、文件管理器、Get Help、设置、存储、zSystemInfo、zTools）都能打开；加上真机的系统调用过滤规则
-  （从 Android 16 的 `libandroid_runtime.so` 取出的 `arm64_app_filter`，220 个调用）后，测过的五项也能打开。SELinux 仍没有测过。
-- **连续打开几个系统应用后整个 Windows 被结束**：空闲时 24 个进程（16 个 svchost），打开 5 个应用后 33 个，超过 32 个时
-  Android 先杀它最早知道的子进程，也就是会话主进程。一轮发生，另一轮停在 33 没有发生；真机上别的应用的子进程也算在内。
+### 3.11 Limit on the number of processes (2026-12-27, after feedback from a real phone)
+On a real phone, 0.6 had "most apps do not open". The entries of the app list were tapped one by one in the app on the virtual
+machine (35 entries, each tap checked against the package name in the log) [measured]:
+- 28 Store apps: after the tap Windows creates no process, shows no message either, and stays in the list. The reason is the
+  missing licence (3.7b).
+- 7 system apps (Cortana, File Explorer, Get Help, Settings, Storage, zSystemInfo, zTools) all open; with the real phone's system
+  call filter rules added (`arm64_app_filter`, 220 calls, taken from `libandroid_runtime.so` of Android 16), the five that were
+  tested open as well. SELinux has still not been tested.
+- **After several system apps were opened in a row, all of Windows was ended**: 24 processes when idle (16 of them svchost), 33
+  after opening 5 apps, and above 32 Android first kills the child process it has known longest, which is the main process of the
+  session. It happened in one round; in another it stayed at 33 and did not happen; on a real phone the child processes of other
+  apps count as well.
 
-**办法（采用 iDroid 的方案）**：普通应用不能自己解除这个限制，只有用户能在 Android 里解除。App 在启动 Windows 之前检查，
-没有解除就先显示引导页（`ChildLimit.kt`、`Guide.kt`）：
-- 第 1 步打开“关于手机”（定位到版本号，点七次）；第 2 步打开开发者选项（定位到“停止限制子进程”，英文 “Disable child process restrictions”）。
-  回到 App 时重新检查，解除后 Windows 自动启动。这个设置重启手机后仍在（`persist` 属性）【静态】。
-- 判断方法与 Android 自己相同：先看全局设置 `settings_enable_monitor_phantom_procs`，再看属性 `persist.sys.fflag.override.…`，都没有就是有限制。
-- 没有这个开关的手机（Android 12，部分 13）显示要在电脑上运行的 ADB 命令；Android 12 上读不到结果，由用户确认。
-- 仍可选择“不解除，直接启动”。这时 App 在内核之前先启动两个只会等待的小进程，Android 先杀它们
-  【实测：塞到 34 个后被杀的正是这两个，24 个 Windows 进程都在】，并把进程预算 28 告诉内核。
-  规则在 AOSP 的 `services/core/java/com/android/server/am/PhantomProcessList.java`（`trimPhantomProcessesIfNecessary`，12、14、16 三个版本相同）【静态】：
-  多于 32 个才清理，只结束多出的几个；先是对系统最不重要的应用（oom adj 最大）的子进程，同一个应用里先是最早知道的，也就是这两个。
-- 主进程被 SIGKILL 时说明很可能是这个限制，“重试”回到引导页。
+**The solution (iDroid's approach is adopted)**: an ordinary app cannot lift this limit itself, only the user can, in Android. The
+app checks before it starts Windows, and shows a guide first if the limit has not been lifted (`ChildLimit.kt`, `Guide.kt`):
+- Step 1 opens "About phone" (scrolled to the build number, to be tapped seven times); step 2 opens the developer options
+  (scrolled to "Disable child process restrictions").
+  On return to the app it checks again, and Windows starts by itself once the limit is lifted. This setting survives a restart of
+  the phone (a `persist` property) [static].
+- The way of telling is the same as Android's own: first the global setting `settings_enable_monitor_phantom_procs`, then the
+  property `persist.sys.fflag.override.…`; if neither is there, the limit applies.
+- Phones without this switch (Android 12, some with 13) are shown the ADB command to run on a computer; on Android 12 the result
+  cannot be read, and the user confirms it.
+- "Start without it" can still be chosen. Then the app starts two small processes that only wait, before the kernel, and Android
+  kills those first [measured: after filling up to 34, exactly these two were killed, and all 24 Windows processes were still
+  there], and it tells the kernel a process budget of 28.
+  The rule is in AOSP's `services/core/java/com/android/server/am/PhantomProcessList.java` (`trimPhantomProcessesIfNecessary`, the
+  same in the three versions 12, 14 and 16) [static]:
+  it cleans up only above 32 and ends only as many as are too many; first the child processes of the app that is least important
+  to the system (the largest oom adj), and within one app the ones it has known longest, which are these two.
+- When the main process gets SIGKILL, the app says that this limit is very probably the reason, and "Try again" goes back to the
+  guide.
 
-【实测，虚拟机，Android 16】从引导页起用触摸走完两步，Windows 自动启动；解除之后 62 个子进程同时存在，没有一个被清理。
+[measured, virtual machine, Android 16] From the guide on, both steps were done by touch and Windows started by itself; after the
+limit was lifted, 62 child processes existed at the same time and none was cleaned up.
 
-后备（进行中）：内核的进程预算 `POCKETNT_PROCESSES`（0 为不限），超出之前先结束已被 Windows 挂起、最久未用的应用；合并 svchost，降低空闲时的数量和内存。
+Fallback (in progress): the kernel's process budget `POCKETNT_PROCESSES` (0 means no limit), which ends the app that Windows has
+suspended and that has not been used for longest before the budget is exceeded; merging svchost processes, to lower the number and
+the memory when idle.
 
-商店应用的日常功能由自写的 ARM64 应用代替（`apps/`：计算器、照片、记事、时钟、浏览器；进行中）。
+The everyday functions of the Store apps are taken over by ARM64 apps of our own (`apps/`: calculator, photos, notes, clock,
+browser; in progress).
 
-### 3.12 Wi-Fi（进行中）
-以前镜像里禁用了 WlanSvc 等服务，Windows 没有无线网卡；联网经 Android 的套接字进行。要做的是让 Windows 显示 Android 当前的 Wi-Fi，
-并把“连接到某个网络”交给 Android，由用户在 Android 里确认。普通应用不能静默切换网络。
+### 3.12 Wi-Fi (in progress)
+Previously WlanSvc and other services were disabled in the image, and Windows had no wireless adapter; the network goes through
+Android's sockets. The task is to let Windows show Android's current Wi-Fi,
+and to hand "connect to a network" to Android, where the user confirms it. An ordinary app cannot switch networks silently.
 
-### 3.13 相机（虚拟机里可用，真机未测）
-手机相机经自写的媒体源 `pntcamera.dll` 成为 Windows 的视频设备：Camera2 在 App 进程里取画面，经共享内存直接到使用它的程序，画面不经过 FrameServer。但应用能看到的“画面来源”由 FrameServer 启动时登记，所以缺少登记时由 `setup.exe`（1.3.3 起）启动它一次（0.7 缺这一步，“相机+”报 80004005；research/09-camera.md 第 10 节）。只有程序取画面时才打开相机。`webcam` 能力、Windows 的隐私开关和 `AllowCamera` 由内核检查，Android 的权限由 App 请求。画面不写入文件或日志。**已知缺口（2026-12-27）：** 内核还不检查注册表键的权限，应用容器理论上可以自己写入“允许”，所以 Windows 的隐私开关挡得住普通应用，挡不住存心绕过的应用。下一版先拒绝应用容器写 DeviceAccess，之后再做完整的注册表权限检查。自写应用“相机+”负责预览和拍照（系统的相机应用是商店应用，打不开）。32 位的媒体源还没有运行过，暂不放入镜像。详见 research/09-camera.md。
+### 3.13 Camera (works in the virtual machine, not tested on a real phone)
+The phone's cameras become video devices of Windows through a media source of our own, `pntcamera.dll`: Camera2 takes the pictures
+in the app process, and they go through shared memory directly to the program that uses them, not through FrameServer. But the
+"frame sources" that apps can see are registered by FrameServer when it starts, so when that registration is missing, `setup.exe`
+(from 1.3.3 on) starts it once (0.7 lacks this step, and Camera+ reports 80004005; research/09-camera.md section 10). The camera
+is opened only while a program takes pictures. The `webcam` capability, Windows' privacy switches and `AllowCamera` are checked by
+the kernel; Android's permission is requested by the app. Pictures are not written to files or logs. **Known gap (2026-12-27):**
+the kernel does not check the permissions of registry keys yet, so an app container could in theory write "allow" itself; Windows'
+privacy switches therefore stop ordinary apps, but not an app that bypasses them on purpose. The next version first refuses writes
+to DeviceAccess from app containers; complete permission checks for the registry come after that. Our own app Camera+ does the
+preview and takes photos (the system's camera app is a Store app and does not open). The 32-bit media source has not run yet and
+is not put into the image for now. For details see research/09-camera.md.
 
-## 4. 显示与输入
-- 内核不使用 `futex_waitv` 等不在 Android 应用 seccomp 白名单里的调用。
-- 屏幕资源只有 1440x2560，系统固定按这个分辨率运行，App 负责等比缩放到实际屏幕。
-- 帧缓冲用共享内存，协议沿用 PocketNT 的 Session/Link；触摸经同一通道进入内核，再由 NtMIT/NtRIM 交给 dwm 内的输入管理。
-- 返回、开始、搜索三键由系统自己的软件导航栏提供。
+## 4. Display and input
+- The kernel does not use calls that are not on the seccomp whitelist for Android apps, such as `futex_waitv`.
+- The screen resources are for 1440x2560 only; the system always runs at this resolution, and the app scales it in proportion to
+  the real screen.
+- The framebuffer is in shared memory, with PocketNT's Session/Link protocol; touch enters the kernel through the same channel,
+  and NtMIT/NtRIM then hand it to the input management inside dwm.
+- The three keys Back, Start and Search are provided by the system's own software navigation bar.
 
-## 5. 主要风险
+## 5. Main risks
 
-| 风险 | 何时知道 | 对策 |
+| Risk | When we will know | Countermeasure |
 |---|---|---|
-| CoreMessaging / MIT 协议未公开，115 个调用只有 14 个有同名实现 | M2–M3 | 把 a2 的映射范围扩大到 MIT/RIM |
-| 进程在内核调用中途被 Android 杀死 | 已在 M0 测出 | 见 3.7a；仍不够时，把合成调用转到不会单独被杀的宿主进程执行 |
-| 首次启动预配跑不通 | M7 | 自己按格式生成数据库 |
-| WARP 太慢或太耗电 | M3 之后测量 | 接 Vulkan 显示驱动 |
-| 真机沙盒限制（SELinux、可执行内存） | 需要一台真机；读 Android 16 策略的结论是允许 | 测试 VM 关闭了 SELinux，这一项 VM 上**测不出来** |
+| The CoreMessaging / MIT protocol is not public; only 14 of the 115 calls have an implementation of the same name | M2–M3 | Extend the mapping of a2 to cover MIT/RIM |
+| A process is killed by Android in the middle of a kernel call | Already measured in M0 | See 3.7a; if that is still not enough, run the composition calls in the host process, which is not killed separately |
+| Provisioning at the first start does not run through | M7 | Generate the databases ourselves, following their format |
+| WARP is too slow or uses too much power | Measured after M3 | Connect the Vulkan display driver |
+| Restrictions of the sandbox on a real phone (SELinux, executable memory) | Needs a real phone; reading Android 16's policy leads to the conclusion that it is allowed | The test VM has SELinux turned off, so this **cannot be tested** on the VM |
 
-## 6. 明确的边界
-- 电话、短信、蜂窝网络、蓝牙、NFC 不在目标内。相机和 Wi-Fi 从 2026-12-27 起纳入目标（3.12、3.13）。
-- 需要微软在线服务的功能（商店下载、账号登录、地图、Cortana 在线搜索）可能因服务停止而无法使用。
-- DRM 与许可证检查不做绕过（3.7b）。
-- 需要 4 KB 内存页；16 KB 页的手机不支持。
+## 6. Clear limits
+- Telephony, SMS, mobile networks, Bluetooth and NFC are not goals. Camera and Wi-Fi are goals since 2026-12-27 (3.12, 3.13).
+- Functions that need Microsoft's online services (downloads from the Store, signing in to accounts, Maps, Cortana's online
+  search) may be unusable because the services have stopped.
+- DRM and licence checks are not bypassed (3.7b).
+- 4 KB memory pages are required; phones with 16 KB pages are not supported.

@@ -1,30 +1,40 @@
-# 00 已验证的事实与环境
+# 00 Verified facts and environment
 
-## 目标
-WinDroid 是一个普通 Android App（无 root、无虚拟机、ARM64 代码不经过 CPU 模拟），启动未修改的 Windows 10 Mobile ARM64 10.0.15254，
-进入 Start 并运行内置 UWP。仅供个人学习研究。内核层基于 PocketNT（用户态 NT 内核 + win32k）改造，适配 15254。
+**English** · [简体中文](00-facts.zh-CN.md)
 
-## 目录
-- 代码：`kernel/`（C++，由 PocketNT 派生）、`crates/`（Rust）、`app/`（Kotlin）、`apps/`（自己写的 Windows 应用）、`provision/`（预先完成第一次启动，见 06）。文档：`docs/`。
-- `work/`：构建时的输入和输出，不在仓库里。`work/features/` 是功能清单（`DeviceImaging` 里的 `*FM.xml`）；`work/cabs/<包名>/` 是解开的系统包，每个 cab 一个目录（10904 个文件，2.9 GB）；
-  `work/rootfs`、`work/build`、`work/pack`、`work/symbols` 见各篇。
+## Goal
+WinDroid is an ordinary Android app (no root, no virtual machine, no CPU emulation for ARM64 code) that starts unmodified Windows
+10 Mobile ARM64 10.0.15254, gets to Start and runs the built-in UWP apps. For personal study and research only. The kernel layer
+is adapted from PocketNT (a user-mode NT kernel plus win32k) and fitted to 15254.
 
-## 系统包（15254.0）
-- 不是可直接启动的镜像，而是 347 个 CBS/SPKG cab；rootfs 与注册表 hive 要自己组装。
-- `update.mum` 的 `<file name= cabpath= hash=>` 给出每个文件的目标路径。875 个 `.manifest` 全部是 `DCM\x01`+PA30 差分压缩，
-  基准文件在 wcp.dll 的资源里；注册表键在这些 manifest 里。
-- 核心包：`microsoft.mobilecore.prod.mainos`（1.58 GB，ARM64 System32 + ARM32 SysArm32）、`Microsoft.MainOS.Production`。
-- ARM64 原生：`Programs/Start/starthost.exe`、SystemSettings、SearchUI（Cortana）、LockApp、FileExplorer、FilePicker、
-  dwm、sihost、csrss、services、lsass、svchost、RuntimeBroker、WWAHost、CloudExperienceHost、oobe。
-- 只有 ARM32（Thumb-2）：所有 `*.guest` 包：计算器、闹钟、Edge、Store、照片、地图、Office、XNA、Silverlight，以及若干 CPL 设置页。
-- 屏幕资源：Res_1440x2560；语言 en-US。
+## Folders
+- Code: `kernel/` (C++, derived from PocketNT), `crates/` (Rust), `app/` (Kotlin), `apps/` (Windows apps written for this
+  project), `provision/` (does the first start in advance, see 06). Documents: `docs/`.
+- `work/`: inputs and outputs of the builds, not in the repository. `work/features/` holds the feature lists (`*FM.xml` from
+  `DeviceImaging`); `work/cabs/<package name>/` the unpacked system packages, one folder for each cab (10,904 files, 2.9 GB); for
+  `work/rootfs`, `work/build`, `work/pack` and `work/symbols` see the individual notes.
 
-## 测试环境（Android 16 虚拟机，内核 6.12，宿主 Apple M4）
-- 实测：页 4K；VA 39 位（mmap 到 2^38 可用，2^39 起失败）；低地址 0x10000 起与 0x7ffe0000 可映射；RWX 匿名映射可用；
-  seccomp TRAP 正常，`x18` 在陷入时保留；`mrs pmccntr_el0` → SIGILL（可接管）；`cntvct_el0` 可读（24 MHz）；`brk` → SIGTRAP。
-- **无 AArch32**：ID_AA64PFR0.EL0=1，32 位 ELF 报 not executable。ARM32 代码无法在这个虚拟机里原生执行。
-- SELinux 为 Disabled，adb shell 的权限比 App 宽：凡依赖权限的结论，都注明是否在 App 沙盒内验证过。
-- 虚拟机的 GPU 是 angle（软件或转译），所以先用 WARP。
+## The system packages (15254.0)
+- They are not an image that can be started directly, but 347 CBS/SPKG cabs; the rootfs and the registry hives have to be put
+  together by us.
+- `<file name= cabpath= hash=>` in `update.mum` gives the target path of every file. All 875 `.manifest` files are `DCM\x01`+PA30
+  delta-compressed; the base file is in the resources of wcp.dll. The registry keys are in these manifests.
+- Core packages: `microsoft.mobilecore.prod.mainos` (1.58 GB, ARM64 System32 + ARM32 SysArm32), `Microsoft.MainOS.Production`.
+- Native ARM64: `Programs/Start/starthost.exe`, SystemSettings, SearchUI (Cortana), LockApp, FileExplorer, FilePicker,
+  dwm, sihost, csrss, services, lsass, svchost, RuntimeBroker, WWAHost, CloudExperienceHost, oobe.
+- ARM32 only (Thumb-2): all `*.guest` packages: Calculator, Alarms, Edge, Store, Photos, Maps, Office, XNA, Silverlight, and some
+  CPL settings pages.
+- Screen resources: Res_1440x2560; language en-US.
 
-## 决策
-- **ARM32 应用用指令翻译运行**，因为测试环境和新手机的 CPU 都没有 AArch32。Start 与全部 ARM64 代码必须原生执行。方案见 `04-arm32.md`。
+## Test environment (Android 16 virtual machine, kernel 6.12, host Apple M4)
+- Measured: 4K pages; 39-bit VA (mmap works up to 2^38, fails from 2^39 on); low addresses from 0x10000 on and 0x7ffe0000 can be
+  mapped; anonymous RWX mappings work; seccomp TRAP works, and `x18` survives the trap; `mrs pmccntr_el0` → SIGILL (can be
+  handled); `cntvct_el0` is readable (24 MHz); `brk` → SIGTRAP.
+- **No AArch32**: ID_AA64PFR0.EL0=1, a 32-bit ELF reports not executable. ARM32 code cannot run natively in this virtual machine.
+- SELinux is Disabled, and adb shell has wider permissions than an app: every conclusion that depends on permissions says whether
+  it was verified inside the app sandbox.
+- The virtual machine's GPU is angle (software or translated), so WARP is used first.
+
+## Decisions
+- **ARM32 apps run with instruction translation**, because neither the CPU of the test environment nor those of new phones have
+  AArch32. Start and all ARM64 code must run natively. For the design see `04-arm32.md`.

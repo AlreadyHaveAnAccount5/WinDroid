@@ -1,298 +1,445 @@
-# 11 自己写的应用：计算器+、照片+、记事本+、时钟+、相机+、浏览器+，和登记它们的服务
+# 11 Our own apps: Calculator+, Photos+, Notes+, Clock+, Camera+, Browser+, and the service that registers them
 
-状态（2026-12-27）：六个应用和服务都在镜像里（0.7 起）。文件由 `apps/build.py` 做，`apps/image.py` 收到 `work/build/w10m-apps` 并写出镜像工具用的清单。
+**English** · [简体中文](11-apps.zh-CN.md)
 
-标记：【实测】在 VM 里运行过；【静态】由反汇编、导入表或字符串得出；【推断】没有直接证据。
-**范围**：Android 16 虚拟机。没有在真手机上试过。
+State (2026-12-27): all six apps and the service are in the image (from 0.7 on). `apps/build.py` makes the files; `apps/image.py`
+collects them in `work/build/w10m-apps` and writes the lists for the image tool.
 
-## 1. 为什么自己写，写了什么
+Marks: [measured] has run in the VM; [static] comes from disassembly, import tables or strings; [inferred] there is no direct
+evidence.
+**Scope**: Android 16 virtual machine. Not tried on a real phone.
 
-手机应用列表的 37 项里有 31 项是商店应用。商店应用需要许可证，只有微软的商店能给，所以它们打不开；WinDroid 不绕过这一点。常用的几样因此自己写：
-ARM64 原生，每个应用一个进程，没有后台任务，只用公开接口（例外见 3.4），英文和简体中文，自己的图标。
+## 1. Why our own, and what was written
 
-| 应用 | 版本 | 做什么 | 不做什么 |
+31 of the 37 entries in the phone's app list are Store apps. Store apps need a licence that only Microsoft's Store can give, so
+they do not open; WinDroid does not get around this. That is why we write the few that are used often ourselves:
+native ARM64, one process for each app, no background tasks, only public interfaces (exceptions in 3.4), English and Simplified
+Chinese, icons of their own.
+
+| App | Version | What it does | What it does not do |
 |---|---|---|---|
-| 计算器+ | 1.0.12 | 标准计算、存储、历史 | |
-| 照片+ | 1.0.14 | 图片、Camera Roll、Saved Pictures 里的图；缩放、删除、信息；打开 .jpg .jpeg .png .bmp .gif | |
-| 记事本+ | 1.0.20 | 文本文件，识别编码，查找；打开 .txt .csv | |
-| 时钟+ | 1.0.6 | 世界时钟（106 个城市）、计时器、秒表 | 没有声音（第 5 节） |
-| 相机+ | 1.0.4 | 预览、拍照、切换（09-camera.md） | |
-| 浏览器+ | 1.0.9 | 一次一个网页，收藏、历史 | 不下载，不保存密码，没有标签页 |
+| Calculator+ | 1.0.12 | Standard calculation, memory, history | |
+| Photos+ | 1.0.14 | The pictures in Pictures, Camera Roll and Saved Pictures; zoom, delete, information; opens .jpg .jpeg .png .bmp .gif | |
+| Notes+ | 1.0.20 | Text files, recognises the encoding, search; opens .txt .csv | |
+| Clock+ | 1.0.6 | World clock (106 cities), timer, stopwatch | No sound (section 5) |
+| Camera+ | 1.0.4 | Preview, taking photos, switching cameras (09-camera.md) | |
+| Browser+ | 1.0.9 | One web page at a time, favourites, history | No downloads, does not save passwords, no tabs |
 
-工具包和写法：`apps/common/README.md`。包名 `W10M.X`，发布者 `CN=W10M`，家族名 `W10M.X_rsp95p9r8zdam`。测试程序 `W10M.Probe` 不进镜像。
+Toolkit and how to write them: `apps/common/README.md`. Package name `W10M.X`, publisher `CN=W10M`, family name
+`W10M.X_rsp95p9r8zdam`. The test program `W10M.Probe` does not go into the image.
 
-**构建可以重现**【实测】：从不同的文件夹构建、删掉全部中间文件再构建，得到的文件完全相同。以前不是：编译时所在的文件夹写进了 `.pdb`，程序里又带着 `.pdb` 的编号（20 个字节）。
-`apps/image.py` 只复制已经试过的文件并写两份清单，不构建；`image.py --same` 用校验和比较盘上的文件和交付的文件。
+**The build is reproducible** [measured]: building from a different folder, and building again after deleting all intermediate
+files, give exactly the same files. It was not so before: the folder of the build was written into the `.pdb`, and the program
+carried the number of the `.pdb` (20 bytes). `apps/image.py` only copies files that have been tried and writes the two lists; it
+does not build. `image.py --same` compares the files on the drive with the delivered ones by checksum.
 
-**`resources.pri` 的校验和字段是 0**：我们的 `pri.py` 不知道它的算法，Windows 照样接受【实测】。
+**The checksum field in `resources.pri` is 0**: our `pri.py` does not know its algorithm, and Windows accepts it all the same
+[measured].
 
-## 2. 开发者模式
+## 2. Developer mode
 
-- 我们的包没有签名，用 `RegisterPackageAsync(DevelopmentMode)` 登记，需要 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock` 的 `AllowDevelopmentWithoutDevLicense` = 1，和“设置 > 更新和安全 > 针对开发人员”里的开关是同一个值。
-  不放测试证书进镜像。代价：任何人拿到手机都可以登记没有签名的包。WinDroid 只为自己的应用打开它，用户可以在“设置”里关掉。
-- **镜像里没有这个值，由 setup.exe 打开，只有一次**（1.3.2 起）。原因：从第一次启动就开着时，Windows 的安装程序会接受一个平时因签名拒绝的包（Microsoft.AAD.BrokerPlugin）【实测：同一个镜像、内核和 setup.exe，只差这个值；关着时是完整安装的 133 个包】。
-  - 次序：Windows 自己的应用齐全（`AppsComplete`，包括三次启动后放弃的情况）→ 打开 → 在自己的键里写 `DeveloperMode` = 1 → 登记我们的第一个应用。先写值，后写记录，中间被中断也不要紧。
-  - 打开之前最多等 10 秒，直到 oobe 写下 `AppInstallerCompleted`：没有它，下次启动时 oobe 会再运行安装程序，而那时开发者模式已经开着。真实的次序里，oobe 在安装程序结束后 0.13 秒之内就自己写下它，用户什么也不用按，所以一次也没有等【实测，两次】。等不到就照样打开，并写进日志。
-  - 值已经在（0 或 1）就不改，只写记录。有了记录就再也不改，所以用户在“设置”里关掉以后，重启和更新都不会再打开。
-  - 镜像里没有我们的应用时不打开。Microsoft 自己的注册表里没有这个值。
-  - 关着的时候，我们的应用保持原样：不试（会是 `80073CFF`），也不算失败；打开后，服务下次运行时继续。
-  - 从镜像里带这个值的试验版更新来的盘：应用都在，值没有了。这时没有要登记的，也照样打开。
-  - 【实测】每种一次。由试验脚本启动安装程序：齐全后打开；第三次启动才放弃时，前两次什么也没有，然后打开并登记六个；用户关掉后来了新版时钟+（两次都没动，重新打开后登记）；来之前就是 0；应用都在而值和记录没有；镜像里没有我们的应用。按真实的次序，在“设置”和浏览器+ 的磁贴处各中断一次：最后都是完整安装的 133 个包加我们的六个。在 App 里真的更新过一个盘，之后六个应用都能打开。没有试过：中断以后由“开始屏幕就绪”启动服务。
-- **关掉以后，我们的应用一个也打不开**【实测】：“Can't open developer app …”，按钮是“uninstall”和“close”。不要点“uninstall”。
-- 在“设置”里关掉时写入 `AllowDevelopmentWithoutDevLicense` = 0 和 `AllowAllTrustedApps` = 0，不是删除；打开时先问一次“Turn on developer mode?”，两个值都写成 1。不需要网络，重启后还在，应用马上又能打开。【实测】
-- 更新镜像时要保留用户的选择（w10m-image 已经这样做）。
+- Our packages are not signed. They are registered with `RegisterPackageAsync(DevelopmentMode)`, which needs
+  `AllowDevelopmentWithoutDevLicense` = 1 in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`, the same value as
+  the switch in "Settings > Update & security > For developers". No test certificate is put into the image. The price: anyone who
+  has the phone in their hands can register unsigned packages. WinDroid turns it on only for its own apps, and the user can turn
+  it off in Settings.
+- **The image does not have this value; setup.exe turns it on, only once** (from 1.3.2 on). Reason: if it is on from the first
+  start, Windows' installer accepts a package that it normally refuses because of its signature (Microsoft.AAD.BrokerPlugin)
+  [measured: same image, kernel and setup.exe, differing only in this value; with it off, the result is the 133 packages of a
+  complete installation].
+  - Order: Windows' own apps are complete (`AppsComplete`, including the case of giving up after three starts) → turn on → write
+    `DeveloperMode` = 1 in our own key → register our first app. The value is written first and the record after it, so an
+    interruption between the two does no harm.
+  - Before turning it on, it waits at most 10 seconds until oobe has written `AppInstallerCompleted`: without that, oobe would run
+    the installer again at the next start, when developer mode is already on. In the real order, oobe writes it by itself within
+    0.13 seconds after the installer ends, without the user having to press anything, so there was no waiting at all [measured,
+    twice]. If it does not come, the mode is turned on all the same and that is logged.
+  - If the value is already there (0 or 1) it is not changed, only the record is written. Once there is a record it is never
+    changed again, so after the user has turned it off in Settings, neither a restart nor an update turns it on again.
+  - It is not turned on when the image has none of our apps. Microsoft's own registry does not have this value.
+  - While it is off, our apps stay as they are: no attempt is made (it would be `80073CFF`), and it does not count as a failure;
+    once it is on, the service continues the next time it runs.
+  - Drives updated from a trial version whose image had this value: the apps are all there, the value is gone. There is nothing to
+    register then, and it is turned on all the same.
+  - [measured] Once each. With the installer started by a test script: turned on once complete; when it gave up only at the third
+    start, nothing the first two times, then it was turned on and the six were registered; a new version of Clock+ coming after
+    the user had turned it off (not touched both times, registered after it was turned on again); it was 0 before we came; apps
+    all there but value and record missing; none of our apps in the image. In the real order, one interruption each at the tile of
+    Settings and at that of Browser+: both ended with the 133 packages of a complete installation plus our six. A drive was really
+    updated in the app once, and all six apps opened afterwards. Not tried: the service being started by "Start is ready" after an
+    interruption.
+- **After it is turned off, none of our apps opens** [measured]: "Can't open developer app …", with the buttons "uninstall" and
+  "close". Do not tap "uninstall".
+- Turning it off in Settings writes `AllowDevelopmentWithoutDevLicense` = 0 and `AllowAllTrustedApps` = 0, it does not delete
+  them; turning it on first asks "Turn on developer mode?", and writes 1 to both values. It needs no network, survives a restart,
+  and the apps open again at once. [measured]
+- An update of the image has to keep the user's choice (w10m-image already does).
 
-## 3. 服务 W10MApps（`apps/setup`，setup.exe 1.3.3）
+## 3. The service W10MApps (`apps/setup`, setup.exe 1.3.3)
 
-由三个触发器启动，做完就结束，从不常驻。它有四件事：登记我们的应用（3.1，之前打开开发者模式，第 2 节）、让卸载写进盘里（3.2）、补上丢失的系统应用（3.5）、让 Windows 给应用登记手机的相机（1.3.3 起，09-camera.md 第 10 节）。后三件与我们的应用和开发者模式无关。
+It is started by three triggers, ends when it is done, and never stays resident. It has four tasks: register our apps (3.1,
+turning on developer mode before that, section 2), get uninstalls written to the drive (3.2), restore lost system apps (3.5), and
+make Windows register the phone's cameras for apps (from 1.3.3 on, 09-camera.md section 10). The last three have nothing to do
+with our apps or developer mode.
 
-| 触发器（类型 7，动作 1，GUID `7D2A2816-0C5E-45FC-9CE7-570E5ECDE9C9`） | WNF 状态 | `Data0`（小端） |
+| Trigger (type 7, action 1, GUID `7D2A2816-0C5E-45FC-9CE7-570E5ECDE9C9`) | WNF state | `Data0` (little-endian) |
 |---|---|---|
-| 0 | 开始屏幕就绪 `418A063EA3BC3875` | `7538BCA33E068A41` |
-| 1 | AppPreInstaller.exe 已结束 `11900B29A3BC5875` | `7558BCA3290B9011` |
-| 2 | 卸载了一个应用 `0D83063EA3BD9075` | `7590BDA33E06830D` |
+| 0 | Start is ready `418A063EA3BC3875` | `7538BCA33E068A41` |
+| 1 | AppPreInstaller.exe has ended `11900B29A3BC5875` | `7558BCA3290B9011` |
+| 2 | an app was uninstalled `0D83063EA3BD9075` | `7590BDA33E06830D` |
 
-### 3.1 登记应用（需要开发者模式）
+### 3.1 Registering the apps (needs developer mode)
 
-- Windows 不给系统账户登记应用，所以服务只比较 `C:\Programs\W10M\<包>` 和 `HKCU\Software\W10M\Apps`（手机用户的；名字 = 版本），有事才用用户的令牌启动 `setup.exe update`。
-- 只接受自己旁边的文件夹。权限：系统和管理员全部，用户和应用容器只读（SDDL 在 `w10m-service.toml`）。在新盘上用三种身份试过 14 种改动：系统全部成功，用户和应用容器只能读和运行，其余 12 种都是错误 5【实测】。
-- **用户卸载的不再装回**：名单里有、没有附加标记、Windows 里却没有，才是用户卸载的【实测】。版本后面的标记：
+- Windows does not register apps for the system account, so the service only compares `C:\Programs\W10M\<package>` with
+  `HKCU\Software\W10M\Apps` (the phone user's; name = version), and starts `setup.exe update` with the user's token only when
+  there is something to do.
+- Only folders beside its own are accepted. Permissions: full for the system and administrators, read-only for users and app
+  containers (the SDDL is in `w10m-service.toml`). 14 kinds of changes were tried on a new drive with three identities: the system
+  succeeded with all, users and app containers could only read and run, and the other 12 all gave error 5 [measured].
+- **What the user uninstalled is not installed again**: only when an app is in the list, without an extra mark, and Windows does
+  not have it, was it uninstalled by the user [measured]. The marks after the version:
 
-| 记录 | 意思 | 下次启动 |
+| Record | Meaning | Next start |
 |---|---|---|
-| `1.0.6.0` | 已登记，Windows 也说出了这个版本 | 有更新的版本才动 |
-| `<旧版本> began` | 登记开始了，被中断，或 Windows 两分钟没有回答 | 再登记 |
-| `<旧版本> began 2` | 已有两次启动失败 | 再登记 |
-| `<新版本> failed` | 三次启动都失败，日志里写明 | 不再动，直到有更新的版本 |
+| `1.0.6.0` | Registered, and Windows named this version, too | Acts only when there is a newer version |
+| `<old version> began` | Registration began and was interrupted, or Windows did not answer for two minutes | Registers again |
+| `<old version> began 2` | Two starts have failed already | Registers again |
+| `<new version> failed` | All three starts failed, the log says so | Not touched any more until there is a newer version |
 
-- 每次启动最多试两次，成功就停：在写磁贴时中断后，第一次因旧磁贴失败（`80073CF6`），第二次成功（同 3.5）。浏览器+、照片+、时钟+ 的第一次登记各在磁贴处中断过一次，都回来了，时钟+ 还在第二次尝试时又中断了一次【实测】。一个失败的不影响其他的【实测】。
-- 【没有防住】更新连续三次启动都失败（`failed`），用户随后卸载旧版本，以后又来了更新的版本：它会再被登记。只从代码看出，没有试过。
-- Windows 两分钟没有回答时，服务停在那里，下一次启动继续；这不算失败【实测】，用只等 0.1 秒的试验版。
-- **1.3.0 和以前的两个错误**（没有进入任何一版 App）：① 第一次登记失败后写下没有 `began` 的 `0.0.0.0`，再下一次启动就当成“用户卸载的”，应用永远没有了（用时钟+ 测到）；1.3.1 把单独的 `0.0.0.0` 当作 `began`。② 等了两分钟没有回答时，异步操作的错误码还是 0，被当成成功，日志里的“is registered”是假的。
-- AppPreInstaller.exe 运行时马上结束（0.04 秒），它一结束，触发器 1 再启动服务【实测】。
-- 进程已满（内核拒绝，错误 1450）时每 10 秒再试，最多 12 次。【实测】上限设成 22：第一次被拒绝，11 秒后启动，全部登记。
-- 应用第一次登记约 4–16 秒，进程数没有超过 27。
+- At most two attempts per start, stopping at success: after an interruption while the tile is written, the first attempt fails
+  because of the old tile (`80073CF6`) and the second succeeds (as in 3.5). The first registrations of Browser+, Photos+ and
+  Clock+ were each interrupted once at the tile, and all came back; Clock+ was interrupted once more during the second attempt
+  [measured]. One that fails does not affect the others [measured].
+- [not prevented] An update fails at three starts in a row (`failed`), the user then uninstalls the old version, and later a still
+  newer version comes: it will be registered again. Seen only from the code, not tried.
+- When Windows does not answer for two minutes, the service stops there and continues at the next start; that does not count as a
+  failure [measured], with a trial version that waits only 0.1 seconds.
+- **Two errors of 1.3.0 and before** (they never got into any release of the app): (1) After a failed first registration it wrote
+  `0.0.0.0` without `began`, the start after that took the app for "uninstalled by the user", and the app was gone for ever (found
+  with Clock+); 1.3.1 treats a bare `0.0.0.0` as `began`. (2) After two minutes without an answer, the error code of the
+  asynchronous operation is still 0 and was taken for success; the "is registered" in the log was false.
+- While AppPreInstaller.exe is running, the service ends at once (0.04 seconds); as soon as AppPreInstaller.exe has ended, trigger
+  1 starts the service again [measured].
+- When the processes are used up (the kernel refuses, error 1450) it tries again every 10 seconds, at most 12 times. [measured]
+  With the limit set to 22: refused the first time, started 11 seconds later, everything registered.
+- The first registration of an app takes about 4–16 seconds; the number of processes did not go above 27.
 
-**误卸载后找回**：以系统账户执行 `reg delete HKU\S-1-5-21-2702878673-795188819-444038987-2781\Software\W10M\Apps /v W10M.Clock /f`（不写 `/v` 就是全部），再重新启动 Windows。
-不重启、只启动服务也会登记，但应用列表要到重启后才显示它。应用自己的数据在卸载时已经删除。【实测】一次，时钟+：先删标记、启动服务，再重启；只删标记然后重启，没有单独试过。
+**Getting an app back after uninstalling it by mistake**: as the system account, run
+`reg delete HKU\S-1-5-21-2702878673-795188819-444038987-2781\Software\W10M\Apps /v W10M.Clock /f` (without `/v` it is all of
+them), then restart Windows. Without a restart, starting just the service registers it as well, but the app list shows it only
+after a restart. The app's own data was already deleted when it was uninstalled. [measured] once, Clock+: first the mark was
+deleted and the service started, then a restart; only deleting the mark and then restarting was not tried separately.
 
-### 3.2 让卸载真正写进盘里（与我们的应用和开发者模式无关）
+### 3.2 Getting uninstalls really written to the drive (nothing to do with our apps or developer mode)
 
-原因在 06-provisioning.md 6.7：磁贴服务把“删除这一行”只留在内存里，被强行结束就丢失，应用列表里留下一个去不掉的空条目。
+The reason is in 06-provisioning.md 6.7: the tile service keeps "delete this row" only in memory. If it is ended by force that is
+lost, and an empty entry that cannot be removed stays in the app list.
 
-办法：最后一次卸载过去 10 秒后，用 Windows 自己的“停止”停一次 `tiledatamodelsvc`，它关闭数据库，Windows 随即重新启动它。每次最多停三次；超过 10 秒没停就不管它，从不强行结束。
-`setup.exe update` 在运行时等它，AppPreInstaller.exe 在运行时先结束。开始屏幕会随着重新启动，应用列表跳回第一页。
+The solution: 10 seconds after the last uninstall, stop `tiledatamodelsvc` once with Windows' own "stop"; it closes the database,
+and Windows starts it again right away. At most three stops each time; if it has not stopped after 10 seconds it is left alone,
+and it is never ended by force.
+While `setup.exe update` is running, the service waits for it; while AppPreInstaller.exe is running, the service ends first. Start
+restarts along with it, and the app list jumps back to the first page.
 
-| 卸载的【实测】 | 杀掉全部进程 | 重启后 |
+| Uninstalled [measured] | All processes killed | After the restart |
 |---|---|---|
-| Excel | 20 秒后 | 没有了 |
-| Money，8 秒后电影和电视 | 20 秒后 | 都没有了 |
-| 时钟+ | 20 秒后 | 没有了 |
-| 天气，7 秒后 View 3D；只有 setup.exe，开发者模式关 | 约 23 秒后 | 都没有了 |
-| Skype，在 AppPreInstaller.exe 运行时（在用过的盘上再运行一次，不是真正的首次启动） | 它结束约 25 秒后 | 没有了 |
-| Word，用一个得不到 WNF 回答的试验版 | 70 秒后 | 没有了，没有循环 |
+| Excel | after 20 seconds | gone |
+| Money, 8 seconds later Movies & TV | after 20 seconds | both gone |
+| Clock+ | after 20 seconds | gone |
+| Weather, 7 seconds later View 3D; only setup.exe, developer mode off | after about 23 seconds | both gone |
+| Skype, while AppPreInstaller.exe was running (run once more on a used drive, not a real first start) | about 25 seconds after it ended | gone |
+| Word, with a trial version that gets no answer from WNF | after 70 seconds | gone, no loop |
 
-【没有防住】
-- 数据库在最后一次卸载后约 11–12 秒写好（一次是 20 秒）。在那之前被杀，还是会丢。
-- 卸载那一刻正好有 29 个进程时，服务自己也可能启动不了。没有见过。
-- 已经是空的条目去不掉：没有找到磁贴服务和应用包列表核对的功能；`ITileManager::DeleteTilesForApp` 合适，但没有公开，所以没有用。
-- 用户能做的：卸载后马上改变任意一个磁贴的大小，删除就跟着写进盘里（06-provisioning.md 6.7）。
+[not prevented]
+- The database is written about 11–12 seconds after the last uninstall (once it was 20 seconds). If it is killed before that, the
+  change is still lost.
+- If there are exactly 29 processes at the moment of the uninstall, the service itself may fail to start. Not seen.
+- Entries that are already empty cannot be removed: no function was found that checks the tile service against the list of app
+  packages; `ITileManager::DeleteTilesForApp` would fit, but is not public, so it is not used.
+- What the user can do: change the size of any tile right after uninstalling, and the deletion is written to the drive with it
+  (06-provisioning.md 6.7).
 
-### 3.3 默认应用
+### 3.3 Default apps
 
-`HKLM\SOFTWARE\Microsoft\DefaultApplications`（ocdefaults.dll 读它）。只改原来指向打不开的应用、或者没有的类型：
+`HKLM\SOFTWARE\Microsoft\DefaultApplications` (read by ocdefaults.dll). Only types that pointed to an app that does not open, or
+that had none, are changed:
 
-| 类型 | 改成 | 原来 |
+| Type | Changed to | Before |
 |---|---|---|
-| .jpg .jpeg .png .bmp .gif | 照片+ | `Microsoft.Windows.Photos_8wekyb3d8bbwe` |
-| .txt .csv | 记事本+ | 没有 |
-| http https .htm .html（只在有浏览器+ 的镜像里） | 浏览器+ | `Microsoft.MicrosoftEdge_8wekyb3d8bbwe` |
-| .pdf | 不改 | `Microsoft.MicrosoftEdge_8wekyb3d8bbwe` |
+| .jpg .jpeg .png .bmp .gif | Photos+ | `Microsoft.Windows.Photos_8wekyb3d8bbwe` |
+| .txt .csv | Notes+ | none |
+| http https .htm .html (only in images with Browser+) | Browser+ | `Microsoft.MicrosoftEdge_8wekyb3d8bbwe` |
+| .pdf | not changed | `Microsoft.MicrosoftEdge_8wekyb3d8bbwe` |
 
-- 在运行的系统里改，要重新启动 Windows 才有效；在镜像里从第一次启动就有效。【实测】
-- 指向的包不存在时：“Search for app in the Store? [Yes][No]”。没有默认、有几个应用可选时：“Choose an app to open …”。【实测】
+- Changed in a running system, it takes effect only after Windows is restarted; in the image it is effective from the first start
+  on. [measured]
+- When the package it points to does not exist: "Search for app in the Store? [Yes][No]". When there is no default and there are
+  several apps to choose from: "Choose an app to open …". [measured]
 
-### 3.4 没有公开的接口
+### 3.4 Interfaces that are not public
 
-都只读，不改变 Windows：
-- `usermgrcli.dll` 的 `UMgrGetSessionActiveShellUserToken`：取得手机用户的令牌。`.\DefApps` 账户的服务需要密码，只有 Windows 自己的部署知道。
-- `NtQueryWnfStateData`：问“这次会话里发布过几次卸载”，否则不知道最后一次是什么时候。得不到回答时，服务等 10 秒、停一次，之后一分钟内的启动不算卸载（停止会重启开始屏幕，它又启动服务，否则会循环）。
-- 三个 WNF 触发器本身。
+All of them only read and do not change Windows:
+- `UMgrGetSessionActiveShellUserToken` of `usermgrcli.dll`: gets the token of the phone's user. A service under the `.\DefApps`
+  account needs a password that only Windows' own deployment knows.
+- `NtQueryWnfStateData`: asks "how many times has an uninstall been published in this session"; otherwise it is not known when the
+  last one was. Without an answer the service waits 10 seconds and stops once, and starts within a minute after that do not count
+  as uninstalls (the stop restarts Start, which starts the service again; otherwise there would be a loop).
+- The three WNF triggers themselves.
 
-### 3.5 补上丢失的系统应用（1.3.0 起，与我们的应用和开发者模式无关）
+### 3.5 Restoring lost system apps (from 1.3.0 on, nothing to do with our apps or developer mode)
 
-**原因**：登记一个自带磁贴的应用时，如果安卓正好在写磁贴之后结束了全部进程，旧磁贴留在盘上，下一次登记失败一次（`80073CF6`，里面是 `80070127` “Adding a tile failed”），再下一次才成功【实测】。AppPreInstaller.exe 只试一次，之后 oobe 也不再启动它，所以这个应用（例如“设置”）就永远没有了。
+**Reason**: when an app that brings a tile is being registered and Android ends all processes just after the tile was written, the
+old tile stays on the drive, the next registration fails once (`80073CF6`, inside it `80070127` "Adding a tile failed"), and only
+the one after that succeeds [measured]. AppPreInstaller.exe tries only once, and oobe does not start it again after that, so this
+app (Settings, for example) is gone for ever.
 
-**办法**：服务用用户的令牌启动 `setup.exe windows`，它逐个问 Windows（`FindPackagesByUserSecurityIdNamePublisher`），只登记缺少的，最多两次。
+**Solution**: the service starts `setup.exe windows` with the user's token. It asks Windows about each one
+(`FindPackagesByUserSecurityIdNamePublisher`) and registers only the missing ones, at most twice.
 
-- 名单是完整安装后有的十个：设置、文件资源管理器、文件选择器、Cortana、锁屏、AppResolverUX、AccountsControl、BioEnrollment、ContentDeliveryManager、ContactSupport。`SystemApps` 里另外三个从来不登记，不在名单里。
-- 已经在的绝不重新登记：那样会丢掉应用的旧式链接（06-provisioning.md 6.3）。Windows 没有回答时也不登记。
-- 商店的包（文件包）不碰：Windows 自己会继续它们。六个这样的包各中断一次，下一次启动都自己回来了【实测】。
-- 这十个用户都卸载不了：Windows 自己的 `IsUninstallable` 对它们都回答 0【实测】。应用列表里能看到其中四个（设置、Cortana、文件资源管理器、“Get Help” 即 ContactSupport），长按都只有“固定到开始屏幕”；对照的 Skype 有“卸载”【实测】。所以“缺少”总是丢失，不是用户的选择，旧盘上也可以补。
-- 开发者模式关着时同样能补：“设置”第一次就登记成功，约 1.5 秒【实测】。
-- 只查到第一次齐全为止。然后写 `AppsComplete` = 1，内核才写 `POCKETNT.APPS`（02-kernel.md）。没有 `POCKETNT.APPS` 时，旧的 `AppsComplete` 不算，先清成 0。已有 `POCKETNT.APPS` 的旧盘也查一次。
-- 有一个始终登记不了：同一次启动只算一次，第三次启动时照样写 `AppsComplete`，并在日志里写出是哪一个。
-- 补上以后停一次磁贴服务（3.2 的办法），让新磁贴也写进盘里。
-- 服务的每一行以 `[debug] [apps]` 写进内核的日志，用的是 ntdll 自己打印时的指令（`x16` = 1，`brk #0xF002`，`brk #0xF000`），我们的内核总是回答它（trap.cpp）。`OutputDebugString` 和 `DbgPrintEx` 到不了那里：没有内核调试器时 ntdll 只引发一个没有人接的异常【静态】【实测】。登记的结果也在 `%LOCALAPPDATA%\W10MApps.txt`。
+- The list has the ten that are there after a complete installation: Settings, File Explorer, the file picker, Cortana, the lock
+  screen, AppResolverUX, AccountsControl, BioEnrollment, ContentDeliveryManager, ContactSupport. Three others in `SystemApps` are
+  never registered and are not in the list.
+- What is already there is never registered again: that would lose the app's legacy links (06-provisioning.md 6.3). Nothing is
+  registered either when Windows does not answer.
+- The Store's packages (file packages) are not touched: Windows continues them itself. Six such packages were interrupted once
+  each, and all came back by themselves at the next start [measured].
+- The user cannot uninstall any of these ten: Windows' own `IsUninstallable` answers 0 for all of them [measured]. Four of them
+  can be seen in the app list (Settings, Cortana, File Explorer, and "Get Help", which is ContactSupport), and a long press on
+  each offers only "Pin to Start"; Skype, for comparison, has "Uninstall" [measured]. So "missing" always means lost, not the
+  user's choice, and they can be restored on old drives, too.
+- It also works with developer mode off: Settings was registered at the first attempt, in about 1.5 seconds [measured].
+- It checks only until everything has been complete once. Then it writes `AppsComplete` = 1, and only then does the kernel write
+  `POCKETNT.APPS` (02-kernel.md). Without `POCKETNT.APPS`, an old `AppsComplete` does not count and is cleared to 0 first. Old
+  drives that already have `POCKETNT.APPS` are checked once, too.
+- If one can never be registered: each start counts only once, at the third start `AppsComplete` is written all the same, and the
+  log says which one it is.
+- After restoring something it stops the tile service once (the way of 3.2), so that the new tile is written to the drive as well.
+- Every line of the service goes into the kernel's log with `[debug] [apps]`, using the instructions that ntdll itself uses for
+  printing (`x16` = 1, `brk #0xF002`, `brk #0xF000`), which our kernel always answers (trap.cpp). `OutputDebugString` and
+  `DbgPrintEx` do not get there: without a kernel debugger ntdll only raises an exception that nobody handles [static] [measured].
+  The result of the registration is also in `%LOCALAPPDATA%\W10MApps.txt`.
 
-【实测】每种一次，1.3.0 和它的候选版（补系统应用的办法在 1.3.1 里相同，只是“没有回答”不再算成功）。盘上的 oobe 没有做完：
+[measured] Once each, with 1.3.0 and its release candidates (the way of restoring system apps is the same in 1.3.1, except that
+"no answer" no longer counts as success). oobe on the drives was not finished:
 
-| 情况 | 结果 |
+| Situation | Result |
 |---|---|
-| “设置”已经丢失，`POCKETNT.APPS` 在（0.6 的盘） | 约 3 秒后补上，`AppsComplete` = 1 |
-| 刚中断完，真实的次序：安装程序先失败，服务再查 | 约 2 秒补上，然后内核才写 `POCKETNT.APPS` |
-| 在我们自己登记时再中断（检查开始后 1.3 秒），再启动 | 安装程序又失败一次，服务又补上 |
-| 更早（0.7 秒）或更晚（`hubtilerestorehost` 启动时）中断 | 下次启动时什么都不缺 |
-| 试验版多一个永远登记不了的应用 | 第 1、2 次启动没有标志，第 3 次有，第 4 次不再检查 |
-| 九个系统应用依次在写磁贴时中断，oobe 启动安装程序 | 全部回来，应用列表和完整安装一样 |
-| 服务自己刚写下磁贴时中断，下一次启动没有安装程序 | 服务不来（见“一个空档”）；`sc start` 后第一次登记 `80073CF6`，第二次成功 |
-| 安装程序还在工作时服务启动 | 40 毫秒后结束，什么也没登记；安装程序结束 3 毫秒后又来 |
-| 完整的、过了第一次设置的盘 | 多一个进程 0.24 秒，只有一次；包数据库没有变化 |
-| 用过的 0.6.1 的盘，换上新的服务 | 多一个进程 0.5 秒，只有一次；没有包增加或减少，但 Windows 自己的部署历史少了两行，原因没有查 |
+| Settings already lost, `POCKETNT.APPS` there (a drive of 0.6) | Restored after about 3 seconds, `AppsComplete` = 1 |
+| Just interrupted, in the real order: the installer fails first, then the service checks | Restored in about 2 seconds, and only then does the kernel write `POCKETNT.APPS` |
+| Interrupted again during our own registration (1.3 seconds after the check began), then started | The installer failed once more, the service restored it again |
+| Interrupted earlier (0.7 seconds) or later (when `hubtilerestorehost` started) | Nothing was missing at the next start |
+| Trial version with one additional app that can never be registered | No mark at the 1st and 2nd start, mark at the 3rd, no more checks at the 4th |
+| Nine system apps interrupted one after the other while their tile was written, oobe starts the installer | All came back, the app list is the same as after a complete installation |
+| Interrupted when the service itself had just written the tile, no installer at the next start | The service does not come (see "A gap"); after `sc start` the first registration gave `80073CF6`, the second succeeded |
+| Service started while the installer was still working | Ended after 40 milliseconds, registered nothing; came again 3 milliseconds after the installer ended |
+| Complete drive that is past the first setup | One additional process for 0.24 seconds, only once; no change in the package database |
+| Used drive of 0.6.1, changed to the new service | One additional process for 0.5 seconds, only once; no packages added or removed, but Windows' own deployment history had two lines fewer, the reason was not looked into |
 
-用更新的内核（有声音、权限检查和 `ChecksApps` 的新规则）和 1.3.1 各重复一次：真实的次序约 4.5 秒补上，然后才有标志；“设置”永远登记不了（试验版到我们的坏文件夹里找它），第 3 次启动有标志。那个盘上还留着“设置”的旧文件夹；删掉文件夹再做一次，结果相同，所以新规则确实不看文件夹。【实测】
+Repeated once each with a newer kernel (with sound, permission checks and the new rule for `ChecksApps`) and 1.3.1: in the real
+order, restored in about 4.5 seconds, and only then the mark; Settings that can never be registered (the trial version looks for
+it in our broken folder): mark at the 3rd start. That drive still had the old folder of Settings; the same was done again with the
+folder deleted, with the same result, so the new rule really does not look at the folder. [measured]
 
-**0.7 发布前的最后一遍**【实测】：setup.exe 1.3.2，每种一次。用一个用过的 0.6.1 的盘，由 App 自己的解包程序更新，并照 App 的方式启动，服务每次都由“开始屏幕就绪”启动：
+**The last round before the release of 0.7** [measured]: setup.exe 1.3.2, once each. A used drive of 0.6.1, updated by the app's
+own unpacking program and started the way the app does it; the service was started by "Start is ready" every time:
 
-| 情况 | 结果 |
+| Situation | Result |
 |---|---|
-| 更新 | 53 个文件，3.4 秒；用户的文件（公用文件夹、文档、图片）都没有变 |
-| 盘上没有我们的任何痕迹（等于从 0.6.1 更新来的手机） | 系统应用齐全 → 15 毫秒后打开开发者模式 → 服务启动后 7 秒，六个都登记了；包 149 → 155 |
-| 再启动一次 | 服务马上结束，没有第二个进程；包数据库只有 Windows 自己每次启动的计数变了 |
-| 时钟+ 是 1.3.0 留下的单独的 `0.0.0.0` | 登记 |
-| 记事本+ 是用户卸载的 | 不装回 |
-| 一个坏的应用 | 每次启动试两次，第三次后不再动，第四次什么也不做；其他的不受影响 |
+| Update | 53 files, 3.4 seconds; none of the user's files (public folder, documents, pictures) changed |
+| No trace of ours on the drive (the same as a phone updated from 0.6.1) | System apps complete → developer mode turned on 15 milliseconds later → 7 seconds after the service started, all six were registered; packages 149 → 155 |
+| Started once more | The service ended at once, no second process; in the package database only the counter that Windows itself changes at every start was different |
+| Clock+ has the bare `0.0.0.0` left by 1.3.0 | Registered |
+| Notes+ was uninstalled by the user | Not installed again |
+| A broken app | Two attempts at each start, not touched any more after the third, nothing done at the fourth; the others not affected |
 
-那个盘的存档丢了标记，所以这几次没有强制文件权限；六个应用在强制权限下的一遍是同一个内核和 1.3.1（另一个盘），没有被拒绝的。
+The archive of that drive had lost the mark, so file permissions were not enforced in these runs; the round of the six apps with
+enforced permissions was with the same kernel and 1.3.1 (another drive), and nothing was refused.
 
-**只在一个盘上见过的两分钟等待，原因没有找到**【实测】：在用过的 0.6.1 盘的一个不完整的副本上（没有 `security.bin`，也没有 tar 丢掉的 12 个文件属性），连续两次启动里 Windows 两分钟都不回答登记请求，还有一次以 `80073CF6`（里面是 `C0000022`）拒绝。
-之后的四个副本都在 12 秒内登记完四个应用：完整的两个（一起换上，或者三次启动之后才放应用），只缺 `security.bin` 的一个，和照原样重做的一个（两样都缺，同样的次序和内核，旁边也有另一个会话，只是 setup.exe 已是 1.3.1）。所以这两样都不足以引起等待，也没有办法让它再出现。
-日志里的差别：等待的那次，被调用的服务进程启动 0.3 秒后自己结束，后来又启动；留有日志的三次不等待的里，它一直在【实测】。内核后来改正了“调用的服务进程已经结束，调用者一直等”（10-wifi.md 第 5 节），可能就是它【推断】；因为不能重现，也就不能用新内核证明。遇到时 1.3.1 不会丢应用，日志里会写明（3.1）。
+**A wait of two minutes, seen on one drive only, reason not found** [measured]: on an incomplete copy of the used 0.6.1 drive
+(without `security.bin`, and without the 12 file attributes that tar lost), Windows did not answer the registration request for
+two minutes at two starts in a row, and once refused it with `80073CF6` (inside it `C0000022`).
+The four copies after that all registered the four apps within 12 seconds: two complete ones (everything changed at once, or the
+apps put there only after three starts), one that lacked only `security.bin`, and one made again exactly like the first (lacking
+both, same order and kernel, another session beside it as well, only setup.exe was already 1.3.1). So these two things are not
+enough to cause the wait, and there was no way to make it appear again. The difference in the logs: in the run that waited, the
+service process being called ended by itself 0.3 seconds after it started, and was started again later; in the three runs without
+the wait whose logs were kept, it was there all the time [measured]. The kernel was later corrected for "the service process being
+called has ended, and the caller waits for ever" (10-wifi.md section 5), which may be the cause [inferred]; since it cannot be
+reproduced, it cannot be proved with the new kernel either. When it happens, 1.3.1 does not lose apps, and the log says so clearly
+(3.1).
 
-**一个空档**：如果第一次设置还没有做完，而且正好在服务补的时候被中断，那么 oobe 已经记下安装结束，不再启动安装程序，开始屏幕也还没有就绪，三个触发器都不来。服务要等用户做完第一次设置、开始屏幕就绪后才运行【推断】，来自触发器和 06-provisioning.md 6.1，没有走完整个 oobe。
+**A gap**: if the first setup is not finished yet and an interruption comes exactly while the service is restoring, then oobe has
+already recorded that the installation has ended and does not start the installer again, Start is not ready yet either, and none
+of the three triggers comes. The service runs only after the user has finished the first setup and Start is ready [inferred], from
+the triggers and 06-provisioning.md 6.1; the whole of oobe was not gone through.
 
-## 4. 测量和教训
+## 4. Measurements and lessons
 
-内存是 Pss，时间是从点击到进程出现 / 到页面画完。VM 比手机快。
+Memory is Pss; time is from the tap to the appearance of the process / until the page is drawn. The VM is faster than a phone.
 
-| 应用 | 内存 | 启动 |
+| App | Memory | Start |
 |---|---|---|
-| 照片+ | 列表 68 MB，看图 91，放大 127，缩小后 104 | |
-| 记事本+ | 62 MB | 260–590 ms / 1.2–2.2 s |
-| 时钟+ | 53 MB；秒表运行时 dwm 21% | 300–370 ms / 1.0–1.2 s |
-| 浏览器+，本地网页 | 101 MB | 从进程出现到网页画完 1.5–2.0 s；处理器放慢后 2.6–3.0 s |
-| 浏览器+，https://example.com | 99–105 MB | 1.6–1.8 s；处理器放慢后 2.5–3.0 s |
+| Photos+ | list 68 MB, looking at a picture 91, enlarged 127, 104 after making it smaller again | |
+| Notes+ | 62 MB | 260–590 ms / 1.2–2.2 s |
+| Clock+ | 53 MB; dwm 21% while the stopwatch runs | 300–370 ms / 1.0–1.2 s |
+| Browser+, local web page | 101 MB | 1.5–2.0 s from the appearance of the process until the web page is drawn; 2.6–3.0 s with the processor slowed down |
+| Browser+, https://example.com | 99–105 MB | 1.6–1.8 s; 2.5–3.0 s with the processor slowed down |
 
-浏览器+ 的数字：每种 5 次，Windows 没有结束过它，到网页画完用 0.3–0.6 秒处理器时间。“放慢”的目标是三分之一，没有另外核对；同时 Mac 的负载是 10–14（别的工作）。
-滚动条约 4 秒后才淡出，比较画面时要用它淡出之前的画面。
+The numbers for Browser+: 5 times each, Windows never ended it, and it used 0.3–0.6 seconds of processor time until the web page
+was drawn. The target of "slowed down" was one third, not checked separately; the Mac's load was 10–14 at the same time (other
+work).
+The scroll bar fades out only after about 4 seconds; to compare pictures, use the ones from before it fades out.
 
-- 约 10 秒内没有第一屏，Windows 就结束应用。
-- 应用随时可能被直接结束，所以每按一次就保存。
-- 打开文件选择器后，等待中的应用会被挂起，进程多时可能被结束；内核现在把它排在最后（02-kernel.md 第 5 节）。
-- 大量中文要指定 Microsoft YaHei UI：12.4 万字 0.75 秒，不指定 8–11 秒。不自动换行时 2 万行超过 30 秒，所以超过 4000 行总是换行。
-- 长按：到 0.6 为止 XAML 的 `Holding` 在这里不来，所以我们的应用用按下后的计时器。从 0.7 的内核起它会来（用一个测试程序看到；我们的应用里没有试过，也没有改）。写在 `Button` 里的内容收不到按下，要用普通的面板。
-- 时区规则来自 tzdata 2026f，不用镜像里 2018 年的；1945 个时刻核对到 2036 年。哈瓦那的规则表达不了，所以没有它。
-- `launch.exe` 用应用编号打不开应用，用协议地址可以。
-- 内核里 `GetTickCount64` 从 Android 开机算起，不是从 Windows 启动算起。要知道 Windows 是否重启过，用注册表的易失键。
+- Without a first screen within about 10 seconds, Windows ends the app.
+- An app can be ended directly at any time, so state is saved after every tap.
+- After the file picker has been opened, the waiting app is suspended, and with many processes it may be ended; the kernel now
+  puts it last in line (02-kernel.md section 5).
+- Specify Microsoft YaHei UI for large amounts of Chinese: 124,000 characters 0.75 seconds, 8–11 seconds without it. Without word
+  wrap, 20,000 lines take more than 30 seconds, so above 4000 lines the text is always wrapped.
+- Long press: up to 0.6, XAML's `Holding` does not arrive here, so our apps use a timer that starts when the finger goes down.
+  From the kernel of 0.7 on it does arrive (seen with a test program; not tried in our apps, and they were not changed). Content
+  inside a `Button` does not get the press; use an ordinary panel.
+- The time zone rules come from tzdata 2026f, not from the 2018 ones in the image; 1945 moments were checked, up to the year 2036.
+  The rule of Havana cannot be expressed, so it is not there.
+- `launch.exe` cannot open an app by its app ID; with a protocol address it can.
+- In the kernel, `GetTickCount64` counts from the start of Android, not from the start of Windows. To find out whether Windows has
+  been restarted, use a volatile key in the registry.
 
-## 5. 时钟+ 的计时器
+## 5. The timer of Clock+
 
-计时器用系统的预定通知。【实测】
+The timer uses the system's scheduled notifications. [measured]
 
-| 情况 | 结果 |
+| Situation | Result |
 |---|---|
-| 应用在前台、在后台、已被结束 | 到时间后约 3 秒内出现横幅 |
-| 点“稍后提醒” | 9 分钟后再来，Windows 重启后也来 |
-| Windows 在到时间之前重启过 | 准时 |
-| 到时间时 Windows 没有运行 | 丢失（两次） |
-| 别的 Android 应用在前台，或手机睡着 | 没有试 |
+| App in the foreground, in the background, already ended | The banner appears within about 3 seconds after the time is up |
+| "Snooze" tapped | Comes again after 9 minutes, also after a restart of Windows |
+| Windows was restarted before the time was up | On time |
+| Windows was not running when the time was up | Lost (twice) |
+| Another Android app in the foreground, or the phone asleep | Not tried |
 
-没有声音，页面上写着“无声”。内核里有了声音以后再改。
-【想法】到时间时 Windows 可能没有运行，所以可靠的闹钟要由 Android 来响：应用把时间告诉内核，App 用 `AlarmManager` 的精确闹钟登记，到时发 Android 通知，点它再启动 Windows。没有做。
+There is no sound, and the page says "without sound". To be changed once the kernel has sound.
+[idea] Windows may not be running when the time is up, so a reliable alarm has to be sounded by Android: the app tells the kernel
+the time, the Android app registers it as an exact alarm of `AlarmManager` and posts an Android notification when it is due, and a
+tap on that starts Windows. Not done.
 
-## 6. 浏览器+（`apps/browser`）
+## 6. Browser+ (`apps/browser`)
 
-### 6.1 它是什么
+### 6.1 What it is
 
-XAML 的 `WebView`，地址栏，一次一个网页。引擎是 2017 年的 EdgeHTML 15.15254，在应用自己的进程里，没有安全更新，起始页写明了这一点，并请用户不要用它办理银行等业务。
+XAML's `WebView`, an address bar, one web page at a time. The engine is EdgeHTML 15.15254 from 2017, in the app's own process and
+without security updates; the start page says so clearly and asks the user not to use it for banking and the like.
 
-- 只打开 http 和 https；没有脚本接口；网页要的权限一律拒绝；新窗口在原处打开；文件不下载，给出提示。
-- 证书无效时不打开网页，也没有“仍然继续”。http 网页标“不安全”。
-- 没写 http 的地址先用 https；打不开时才有“不加密打开（http）”的按钮。
-- `tel:`、`mailto:`、`sms:` 先问用户，别的应用地址一律不打开。
-- 保存的只有收藏、历史（最多 200 条，不含地址里的用户名和密码）和设置。默认每次启动时清除 Cookie 和网页数据，可以关掉。
-- 脚本运行超过 30 秒时停止它。
+- Opens only http and https; no script interface; all permissions that web pages ask for are refused; new windows open in the same
+  place; files are not downloaded, a message is shown.
+- With an invalid certificate the web page is not opened, and there is no "continue anyway". http pages are marked "Not secure".
+- An address without http is tried with https first; only if it does not open is there a button "Try without encryption (http)".
+- For `tel:`, `mailto:` and `sms:` the user is asked first; addresses of other apps are never opened.
+- Only favourites, history (at most 200 entries, without user names and passwords in addresses) and settings are saved. By default
+  cookies and web page data are cleared at every start; this can be turned off.
+- Scripts that run for more than 30 seconds are stopped.
 
-### 6.2 【实测】
+### 6.2 [measured]
 
-- 清除：`WebView.ClearTemporaryWebDataAsync` 在这一版里也清掉 Cookie（微软的说明没有写），包括嵌在网页里的别的网站的。关掉开关后，强行结束应用，Cookie 和 localStorage 还在；“立即清除”有效。
-- 在网页表单里输入的密码，发送后在用户的整个文件夹和注册表文件里（UTF-8、UTF-16）都找不到；同样的搜索找得到对照词。
-- 从文件资源管理器打开 .htm：显示文件名，不显示标记，星标不可用。横屏（用自己的包看布局）和中文都看过；第一语言是中文时默认用百度。
-- 弹出：`alert` 不显示，`confirm` 总是返回 false。
-- 搜索：百度和 DuckDuckGo 可用。维基百科、BBC、MDN 能看，有些地方不对。bing.com 以状态 0 失败。
-- 需要 Wcmsvc 自动启动：禁用或按需时四个网页全部打不开，自动时全部打开。
-- 第一次 https 时，Windows 从 ctldl.windowsupdate.com 取根证书（151 个里有 149 个不在镜像里）。
-- 多一个进程 smartscreen.exe。上限 28、没有测试程序时，浏览器+、SmartScreen、计算器+ 和时钟+ 一起是 27 个，没有拒绝，没有结束。
+- Clearing: in this version `WebView.ClearTemporaryWebDataAsync` clears cookies, too (Microsoft's documentation does not say so),
+  including those of other sites embedded in the page. With the switch off, cookies and localStorage are still there after the app
+  was ended by force; "Clear now" works.
+- A password typed into a form on a web page and sent cannot be found in the user's whole folder or in the registry files (UTF-8,
+  UTF-16); the same search does find the control word.
+- Opening .htm from File Explorer: shows the file name, no mark, and the star is not available. Landscape (looking at the layout
+  with a package of its own) and Chinese were both looked at; with Chinese as the first language, Baidu is the default.
+- Pop-ups: `alert` is not shown, `confirm` always returns false.
+- Search: Baidu and DuckDuckGo work. Wikipedia, BBC and MDN are readable, with some things wrong. bing.com fails with status 0.
+- Wcmsvc has to start automatically: disabled or on demand, none of four web pages opened; with automatic start all did.
+- At the first https, Windows gets root certificates from ctldl.windowsupdate.com (149 of the 151 are not in the image).
+- There is one more process, smartscreen.exe. With the limit at 28 and no test programs, Browser+, SmartScreen, Calculator+ and
+  Clock+ together make 27; nothing was refused and nothing was ended.
 
-| 网页 | Pss | 私有 |
+| Web page | Pss | Private |
 |---|---|---|
-| 本地网页 | 92 MB | 32 MB |
+| Local web page | 92 MB | 32 MB |
 | Hacker News | 122 | 49 |
-| 维基百科条目 | 188 | 107 |
-| 百度 | 211 | 126 |
+| Wikipedia article | 188 | 107 |
+| Baidu | 211 | 126 |
 | BBC | 159 | 63 |
 
-### 6.3 会让引擎停止的网页
+### 6.3 Web pages that make the engine stop
 
-引擎自己以 0xC0000602 结束，应用跟着结束，应用防不住。已知两种样式：
-1. `clip-path` 的值是 `initial`、`unset` 或任何 `var(…)`（GitHub 的样式表）。`none`、`inherit`、`inset(…)` 没有问题。
-2. 自定义属性的值里，括号后面有空格：`--a:var( --b )`（www.microsoft.com 停在同一处；在取到的文件里没有找到这条规则，【推断】由脚本生成）。
+The engine ends itself with 0xC0000602 and the app ends with it; the app cannot prevent that. Two styles are known:
+1. The value of `clip-path` is `initial`, `unset` or any `var(…)` (GitHub's style sheet). `none`, `inherit` and `inset(…)` are no
+   problem.
+2. In the value of a custom property there is a space after the parenthesis: `--a:var( --b )` (www.microsoft.com stops at the same
+   place; the rule was not found in the files that were fetched, [inferred] it is generated by a script).
 
-用 `initial` 试过引擎里的 5164 个名字，只有 `clip-path` 会停。【推断】是引擎自己的错误，微软的文件不改，所以就这样。
-打开网页之前先记下地址。下次启动时，如果是引擎停止的，就说明原因，不自动重新打开；如果是整个 Windows 被结束的，就只说“上次打开的网页”。
+5164 names in the engine were tried with `initial`, and only `clip-path` stops it. [inferred] It is an error of the engine itself;
+Microsoft's files are not changed, so it stays like this.
+The address is noted down before a web page is opened. At the next start, if the engine stopped, the reason is explained and the
+page is not opened again automatically; if all of Windows was ended, it only says "This page was open last".
 
 ### 6.4 SmartScreen
 
-- 打开公网上的网页时，Windows 启动 smartscreen.exe，它连接微软的服务器；打开本机的网页时不启动。【实测】发送的是网页地址，这是微软自己的说明，我们没有看过连接的内容。
-- WebView 确实跟随 `HKCU\Software\Microsoft\Windows\CurrentVersion\AppHost` 的 `EnableWebContentEvaluation`（没有时用 HKLM 的，镜像里是 1）：设为 0，两个网页都没有启动它，也没有它的连接；删去以后又有了。【实测】
-- **手机上没有这个开关**：“设置 > 隐私”里没有“常规”一页；`ms-settings:privacy-general` 只打开设置的首页；镜像里除了网页引擎、smartscreen.exe 和 AppXDeploymentServer.dll，没有程序提到这个值。【实测】【静态】
-  1.0.7 的设置页说“在 隐私 > 常规 里切换”，是错的。现在写的是：Windows 会把网页地址发给微软，手机上没有关闭它的开关。
-- 我们不改它：它提醒的是危险网站，而这个引擎本来就没有安全更新。
+- When a web page on the public network is opened, Windows starts smartscreen.exe, which connects to Microsoft's servers; it does
+  not start for pages on this device. [measured] What is sent is the address of the web page; that is Microsoft's own statement,
+  we have not looked at the contents of the connection.
+- WebView really does follow `EnableWebContentEvaluation` in `HKCU\Software\Microsoft\Windows\CurrentVersion\AppHost` (if it is
+  not there, the one in HKLM is used, which is 1 in the image): set to 0, neither of two web pages started it, and there was no
+  connection of it either; after deleting the value it was there again. [measured]
+- **The phone has no switch for this**: "Settings > Privacy" has no "General" page; `ms-settings:privacy-general` only opens the
+  home page of Settings; apart from the web engine, smartscreen.exe and AppXDeploymentServer.dll, no program in the image mentions
+  this value. [measured] [static]
+  The settings page of 1.0.7 said "switch it in Privacy > General", which was wrong. It now says: Windows sends the addresses of
+  web pages to Microsoft, and the phone has no switch to turn that off.
+- We do not change it: it warns about dangerous websites, and this engine has no security updates anyway.
 
-### 6.5 以后：“用安卓浏览器打开”
+### 6.5 Later: "Open in Android's browser"
 
-现在的很多网站在 2017 年的引擎里打不开，而 Android 手机上总有一个现代的浏览器。菜单里已经留了位置（隐藏的按钮 `android`），没有做。
+Many of today's websites do not open in an engine from 2017, while an Android phone always has a modern browser. A place for it is
+already reserved in the menu (the hidden button `android`); it is not implemented.
 
-- **只在用户点它时**：不自动转过去，网页的脚本不能触发它。出现在菜单里，和引擎停止之后的那一页上。
-- **只有 http 和 https**：应用检查一次，Android 一侧再检查一次。别的（`intent:`、`file:`、`content:`、`javascript:`）一律不收。
-- **路径**：应用 → 内核的一个设备（像 `\\.\PntCamera` 那样，只接受一个地址，限制长度）→ 已有的套接字 → App → `Intent.ACTION_VIEW`，类别 `BROWSABLE`，不指定包，由用户的默认浏览器打开。
-- **Android 一侧先确认**：显示完整的主机名，“在安卓浏览器中打开？”。原因：别的 Windows 程序也能打开这个设备，不能让它们悄悄把用户带到某个地址。每次都问，不提供“以后不再问”。
-- **不带走什么**：Cookie、表单内容和历史都不过去；地址里的用户名和密码先去掉。
-- **回来**：Android 的返回键回到 App。Windows 可能已被挂起或结束，浏览器+ 按 6.3 处理。
-- 要改的：内核一个设备、App 一个对话框、应用一个按钮。
+- **Only when the user taps it**: it never switches over by itself, and scripts of web pages cannot trigger it. It appears in the
+  menu and on the page shown after the engine has stopped.
+- **Only http and https**: the app checks once, and the Android side checks once more. Everything else (`intent:`, `file:`,
+  `content:`, `javascript:`) is never accepted.
+- **Path**: app → a device of the kernel (like `\\.\PntCamera`, accepts only one address, limited in length) → the existing socket
+  → the Android app → `Intent.ACTION_VIEW`, category `BROWSABLE`, no package specified, so that the user's default browser opens
+  it.
+- **The Android side confirms first**: it shows the complete host name, "Open in Android's browser?". Reason: other Windows
+  programs can open this device as well, and must not be able to take the user to some address unnoticed. It asks every time and
+  offers no "don't ask again".
+- **What is not taken along**: cookies, form contents and history do not go over; the user name and password in an address are
+  removed first.
+- **Coming back**: Android's Back key returns to the Android app. Windows may have been suspended or ended by then; Browser+
+  handles that as in 6.3.
+- To be changed: a device in the kernel, a dialog in the Android app, a button in the Windows app.
 
-### 6.6 结论
+### 6.6 Conclusion
 
-浏览器+ 从 0.7 起在镜像里，并且是 http、https、.htm、.html 的默认应用。条件是：在上限 28 和强制执行文件权限时都能用，两样都试过（第 7 节）。
+Browser+ is in the image from 0.7 on, and is the default app for http, https, .htm and .html. The condition was that it works with
+the limit of 28 and with file permissions enforced; both were tried (section 7).
 
-用户会遇到的：内核在后台结束浏览器后，下一次打开算一次新的启动，Cookie 会被清除，登录状态也就没有了。设置里的开关可以关掉这一点。
+What users will meet: when the kernel has ended the browser in the background, opening it next counts as a new start, the cookies
+are cleared, and with them the logins. The switch in its settings can turn this off.
 
-## 7. 六个应用在强制执行文件权限时
+## 7. The six apps with file permissions enforced
 
-不设 `POCKETNT_FILES` 时：应用改 C:\Windows 和 C:\Programs 真的拒绝，别处只写日志（02-kernel.md 第 24 节）。
+Without `POCKETNT_FILES`: changes by apps to C:\Windows and C:\Programs are really refused, elsewhere there is only a log line
+(02-kernel.md section 24).
 
-**用的盘**：全新的盘停在首次设置的第一页，那里什么应用都打不开（`ms-settings:` 也打不开），那几页只能由用户自己按。所以用的是旧调试盘的副本，换上新盘在这两个文件夹里的权限，并写上标记：剩下的旧描述符 0 个。
-它不等于用户自己走完首次设置的盘。去掉调试盘里的 `PrivacySettingsPageAccepted` 后，Windows 不进开始屏幕，而是显示“Choose settings”，所以副本里保留着它（只用于测试）。
+**The drive used**: a brand-new drive stops at the first page of the first setup, where no app can be opened (not even
+`ms-settings:`), and only the user may press the buttons on those pages. So a copy of an old debugging drive was used, with the
+permissions of a new drive put on these two folders and the mark written: 0 old descriptors left.
+It is not the same as a drive on which the user went through the first setup. When `PrivacySettingsPageAccepted` was removed from
+the debugging drive, Windows did not go to Start but showed "Choose settings", so the copy keeps it (only for testing).
 
-| 【实测】 | 结果 |
+| [measured] | Result |
 |---|---|
-| 计算、加一个城市、经文件选择器保存一个文本、看一张图 | 都正常；强行结束 Windows 后再启动，数据都在 |
-| 时钟+ 的计时器，别的应用在前台 | 横幅准时出现 |
-| 浏览器+：Cookie、收藏、一个 zip、https 网页、历史 | 正常；重新启动后 Cookie 没有了，收藏和历史还在 |
-| 相机+ | 能打开。命令行的会话里没有摄像头，所以**没有在强制执行权限时拍过照** |
-| 日志里真正拒绝的（名单完整） | 没有 |
-| 对照：应用容器里的 roles.exe 改 C:\Programs\W10M | 12 种全部拒绝，错误 5 |
-| 新盘上由命令登记六个应用 | 4 秒，全部成功 |
-| 上限 28，没有测试程序，六个应用依次打开 | 都能打开；内核三次结束挂起最久的那个，没有拒绝；浏览器+ 回到原来的网页 |
+| Calculating, adding a city, saving a text through the file picker, looking at a picture | All normal; after Windows was ended by force and started again, the data was all there |
+| The timer of Clock+, another app in the foreground | The banner appeared on time |
+| Browser+: cookies, favourites, a zip, https web pages, history | Normal; after a restart the cookies were gone, favourites and history were still there |
+| Camera+ | Opens. The command-line session has no camera, so **no photo has ever been taken with permissions enforced** |
+| What was really refused in the log (the list is complete) | Nothing |
+| For comparison: roles.exe in an app container changes C:\Programs\W10M | All 12 kinds refused, error 5 |
+| Registering the six apps by command on a new drive | 4 seconds, all succeeded |
+| Limit 28, no test programs, the six apps opened one after the other | All opened; the kernel ended the one suspended for longest three times, nothing was refused; Browser+ returned to the web page it had been on |
 
-不设变量时，手机用户自己的普通程序（不在应用容器里）仍然能改 C:\Programs\W10M，只写日志【实测】。`POCKETNT_FILES=on` 时也拒绝（3.1）。
+Without the variable, the phone user's own ordinary programs (not in an app container) can still change C:\Programs\W10M, with
+only a log line [measured]. With `POCKETNT_FILES=on` that is refused, too (3.1).

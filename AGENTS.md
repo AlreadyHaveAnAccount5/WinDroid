@@ -3,7 +3,8 @@
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first; its section "What must not come in" has no exceptions.
 
 - **Where things are:** `README.md` has the table of folders, `docs/architecture.md` the overview, `docs/DESIGN.md` and `docs/research/NN-*.md`
-  (Chinese) the reasons. Code comments refer to the notes by number and section, so keep the numbering.
+  the reasons. Code comments refer to the notes by number and section, so keep the numbering. Each of these has a Chinese version,
+  `*.zh-CN.md`: change both.
 - **Never commit** anything from `work/` or `ref_program/`. Run `scripts/check_tree.py` before a commit.
 - **Never press** *Accept* on Windows' licence, privacy or Cortana pages, by hand or by script, and never write the registry values that stand
   for it. Those answers belong to the person who uses the phone.

@@ -1,248 +1,325 @@
-# 08 消息与输入：MinUser、CoreMessaging、MIT/RIM
+# 08 Messages and input: MinUser, CoreMessaging, MIT/RIM
 
-状态（2026-12-26）：M2 的消息部分通过，sihost 就绪；触摸从 App 的协议一直到 oobe 的按钮都已通过（第 6 节“验证”）。
+**English** · [简体中文](08-input.zh-CN.md)
 
-标记：【实测】在 VM 里运行过；【静态】由反汇编、导入表或扫描得出；【推断】没有直接证据。
-**范围**：所有运行都在 VM 的 adb shell 下（SELinux 关闭，权限高于 App），没有在 App 沙盒内验证过。
+Status (2026-12-26): the message part of M2 has passed, and sihost is ready; touch has passed all the way from the app's protocol
+to a button of oobe (section 6, "Verification").
 
-## 1. 结论
+Marks: [measured] has been run in the virtual machine; [static] comes from disassembly, import tables or scans; [inferred] has no
+direct evidence.
+**Scope**: everything was run under adb shell of the virtual machine (SELinux off, more rights than the app); nothing has been
+verified inside the app's sandbox.
 
-- **决定：MIT/RIM 自己写，不运行 win32kbase/win32kmin 的代码。** 这个系统里窗口消息和 CoreMessaging 都在用户态完成，内核的一半没有被使用（第 2 节）；
-  剩下要写的是 ISM 读取触摸设备用的十来个 `NtRIM*`，不值得为它带上 408 个内核导入（其中 205 个来自 win32kmin）。
-- 同一进程的线程之间：投递、发送、互相发送、线程消息都正确。不同进程之间：MinUser **没有**窗口消息，这是它的设计；进程之间用 CoreMessaging。【实测】
-- CoreMessaging 在线程之间、进程之间都能工作，除 ALPC 和等待之外不需要新的内核调用。【实测】
-- `WNF_UMGR_SIHOST_READY` 由系统自己发布，sihost 一直运行，`NavigationServer Started` 事件已设置（M5 对 sihost 的要求）。【实测】
+## 1. Conclusions
 
-## 2. 为什么不需要内核的 CoreMessaging
+- **Decision: we write MIT/RIM ourselves and do not run the code of win32kbase/win32kmin.** In this system both window messages
+  and CoreMessaging are done in user mode, and the kernel's half is not used (section 2); what remains to be written are the ten
+  or so `NtRIM*` that ISM uses to read the touch device, and they are not worth bringing in 408 kernel imports (205 of them from
+  win32kmin).
+- Between threads of one process: posting, sending, sending to each other and thread messages are all correct. Between different
+  processes: MinUser has **no** window messages, which is its design; processes use CoreMessaging between them. [measured]
+- CoreMessaging works both between threads and between processes, and needs no new kernel calls apart from ALPC and waiting.
+  [measured]
+- `WNF_UMGR_SIHOST_READY` is published by the system itself, sihost keeps running, and the event `NavigationServer Started` is set
+  (what M5 requires of sihost). [measured]
 
-开关是 `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Windows` 的 `EnableMitInputProcessing`。微软自己的 DebugMenu 称它为
-“Enable or Disable converged input stack”：0 关，7 开。【静态】
+## 2. Why the kernel's CoreMessaging is not needed
 
-| 依据 | 内容 |
+The switch is `EnableMitInputProcessing` in `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Windows`. Microsoft's own DebugMenu
+calls it "Enable or Disable converged input stack": 0 is off, 7 is on. [static]
+
+| Evidence | Content |
 |---|---|
-| 读取者 | MinUser、dwmcore、CoreUIComponents、ISM、InputHost、win32kbase（`gbEnableMit`）；值不存在时用户态各处都按 0 处理 |
-| 镜像 | 没有这个值。注册表里没有，875 个组件清单里也没有任何一个会写它（同样的搜索能找到已知存在的值，所以搜索本身有效） |
-| MinUser | 只有第 2 位置位时才走内核：`NtMITInitMinuserThread`、`NtMITMinuserWindowCreated/Destroyed`、`NtMITPrepareSend/ReceiveInputMessage`、`NtMITPeekForInput` |
-| 运行日志 | 正常启动（还没有外壳）中没有任何 `NtMIT*`、`NtRIM*` 调用；带测试宿主的 dwm（07-graphics.md）只有一次 `NtMITUpdateInputGlobals` 和第 6 节的 RIM 登记，没有 `NtMITCoreMsgK*` |
+| Who reads it | MinUser, dwmcore, CoreUIComponents, ISM, InputHost, win32kbase (`gbEnableMit`); when the value does not exist, every place in user mode treats it as 0 |
+| Image | It does not have this value. It is not in the registry, and none of the 875 component manifests would write it (the same search finds values that are known to exist, so the search itself works) |
+| MinUser | It goes through the kernel only when bit 2 is set: `NtMITInitMinuserThread`, `NtMITMinuserWindowCreated/Destroyed`, `NtMITPrepareSend/ReceiveInputMessage`, `NtMITPeekForInput` |
+| Run logs | A normal boot (still without the shell) has no call of any `NtMIT*` or `NtRIM*`; dwm with the test host (07-graphics.md) has only one `NtMITUpdateInputGlobals` and the RIM registrations of section 6, and no `NtMITCoreMsgK*` |
 
-所以这里运行的是“关”的一种，即旧的输入栈。**不要去打开这个值**：那会使整套内核 MIT 成为必需。
+So what runs here is the "off" kind, the old input stack. **Do not turn this value on**: that would make the whole kernel MIT a
+requirement.
 
-内核那一半的样子也查清了，以备将来需要【静态】：`NtMITCoreMsgKOpenConnectionTo`、`GetConnectionHandle`、`Send` 建在普通 ALPC 之上。
-内核向 CoreMessagingRegistrar 请求连接，在自己的 ALPC 端口上接受；两个全局连接，1 为输入投递，2 为输入焦点；每条消息是最多 0xFFA7 字节的单向数据报，
-前面有 0x58 字节的头。这部分很小，真要用时自己写也比搬 win32kbase 便宜。
+What the kernel's half looks like has been found out too, in case it is needed one day [static]: `NtMITCoreMsgKOpenConnectionTo`,
+`GetConnectionHandle` and `Send` are built on ordinary ALPC. The kernel asks CoreMessagingRegistrar for a connection and accepts
+it on an ALPC port of its own; there are two global connections, 1 for input delivery and 2 for input focus; every message is a
+one-way datagram of at most 0xFFA7 bytes, preceded by a header of 0x58 bytes. This part is small, and if it is ever really needed,
+writing it ourselves is still cheaper than bringing in win32kbase.
 
-## 3. 窗口消息（MinUser）
+## 3. Window messages (MinUser)
 
-- 每个线程的队列是一个 I/O 完成端口：投递用 `NtSetIoCompletionEx`，取用 `NtRemoveIoCompletionEx`；要等的事件用 wait completion packet 接到同一个端口上，
-  所以 `MsgWaitForMultipleObjectsEx` 只等一个对象。这些都是已有的调用。【实测】
-- 窗口和线程只在**本进程**的表里查找。向别的进程的窗口投递得到 1400，向别的进程的线程投递得到 1444。这不是缺陷，不要在内核里补。【静态】【实测】
-- 窗口号默认只在进程内唯一：**两个进程的第一个窗口号码相同**。`SetClassScope(类名, 实例, 2)`（MinUser 导出）之后，号码由 CoreMessagingRegistrar 分配，
-  全系统唯一，别的进程能用 `GetWindowThreadProcessId` 查到它的线程和进程，但仍不能向它发消息。【实测】
+- The queue of each thread is an I/O completion port: `NtSetIoCompletionEx` posts, `NtRemoveIoCompletionEx` takes; events to be
+  waited for are attached to the same port with wait completion packets, so `MsgWaitForMultipleObjectsEx` waits for a single
+  object. All of these are calls we already have. [measured]
+- Windows and threads are looked up only in the tables of **this process**. Posting to a window of another process gives 1400,
+  posting to a thread of another process gives 1444. This is not a defect; do not add it in the kernel. [static] [measured]
+- By default window numbers are unique only within a process: **the first windows of two processes have the same number**. After
+  `SetClassScope(class name, instance, 2)` (exported by MinUser) the numbers are assigned by CoreMessagingRegistrar and are unique
+  in the whole system; another process can then find the window's thread and process with `GetWindowThreadProcessId`, but still
+  cannot send it messages. [measured]
 
 ## 4. CoreMessaging
 
-- 端口：`\BaseNamedObjects\CoreMessagingRegistrar` 和 `\CoreUISystemWindowIDManager` 由 CoreMessagingRegistrar 服务创建；
-  每个会话按需再建 `[CoreUI]-PID(n)-TID(n) {guid}`，对方直接连接。【实测】
-- 注册服务要求真实的模拟令牌，现有的 `NtAlpcImpersonateClientOfPort` 满足它。【实测】
-- 一次启动中的点对点消息（临时加日志计数，之后已去掉）：InputService 所在进程 → sihost，5 条请求 5 条回复；sihost → WPTCBCritical 的 svchost，1 条和 1 条；
-  与注册服务的 4 个连接另计。【实测】
-- 线程之间：把工作留在对方的会话里（会话接口第 16 项），由对方的消息循环执行。对方在会话自己的循环里等，或者在 `GetMessage` 里等，都会被唤醒。
-  1000 件工作全部按顺序完成；往返 1000 次约 80–110 ms。【实测】
+- Ports: `\BaseNamedObjects\CoreMessagingRegistrar` and `\CoreUISystemWindowIDManager` are created by the CoreMessagingRegistrar
+  service; each session also creates `[CoreUI]-PID(n)-TID(n) {guid}` when needed, and the other side connects to it directly.
+  [measured]
+- The registration service requires a real impersonation token; the existing `NtAlpcImpersonateClientOfPort` satisfies it.
+  [measured]
+- Point-to-point messages in one boot (log counters were added for this and have since been removed): the process of InputService
+  → sihost, 5 requests and 5 replies; sihost → the svchost of WPTCBCritical, 1 and 1; the 4 connections to the registration
+  service come on top of that. [measured]
+- Between threads: the work is left in the other side's session (entry 16 of the session interface) and carried out by the other
+  side's message loop. The other side is woken up whether it waits in the session's own loop or in `GetMessage`. 1000 pieces of
+  work were all completed in order; 1000 round trips take about 80-110 ms. [measured]
 
-### CoreMessaging.dll 自己的一个缺陷
+### A defect of CoreMessaging.dll itself
 
-这个版本的 `Windows.System.DispatcherQueue`（接口 603E88E4，第 7 项返回 `IAsyncAction`，与后来公开的 `TryEnqueue` 不同）会随机丢掉工作：
-工作对象 +0xA0 是“已取消”标志，构造时没有清零，分配到的堆内存里碰巧不是 0，这件工作就被静默跳过，状态停在 Started。
+`Windows.System.DispatcherQueue` of this version (interface 603E88E4, whose entry 7 returns `IAsyncAction`, unlike the
+`TryEnqueue` that was made public later) loses work at random: +0xA0 of the work object is the "cancelled" flag, which the
+constructor does not clear; if the heap memory it gets happens not to be 0 there, this piece of work is silently skipped, and its
+state stays at Started.
 
-【实测】4 次各 1000 件，丢 17 件，这 17 件的标志都不是 0；执行了的 2983 件标志都是 0。
-这不是内核的问题，微软的文件不改。除 KernelBase 的转发外，系统里只有 Windows.UI.dll 引用创建它的函数；以后若有界面偶尔少做一件事，可以先查这里。
+[measured] 4 times 1000 pieces each, 17 lost, and the flag of all 17 was not 0; the flag of the 2983 that were carried out was 0.
+This is not a problem of the kernel, and Microsoft's file is not changed. Apart from KernelBase's forwarding, Windows.UI.dll is
+the only one in the system that refers to the function creating it; if some part of the user interface ever fails to do something
+now and then, this is a place to look first.
 
-## 5. sihost 与 `WNF_UMGR_SIHOST_READY`
+## 5. sihost and `WNF_UMGR_SIHOST_READY`
 
-sihost 以 0 退出不说明任何事：`wWinMain` 只把结果写进 ETW，然后总是返回 0。真正的原因是我们内核的两处错误，都已改正：
+That sihost exits with 0 says nothing: `wWinMain` only writes the result to ETW and then always returns 0. The real causes were
+two errors in our kernel, both corrected:
 
-| 现象 | 原因 | 改正 |
+| Symptom | Cause | Correction |
 |---|---|---|
-| 启动外壳组件得到 80070005 | RPC 在被模拟的用户身份下发消息时，ALPC 安全属性的上下文句柄是 −2，意思是“发送线程此刻的身份”；我们忽略了它，用了连接时的身份（NETWORK SERVICE） | `nt/alpc.cpp`：−2 带上发送线程的有效令牌；不认识的句柄返回 INVALID_HANDLE 并写日志，不再默默换成连接的令牌 |
-| UserManager 拒绝 `UMgrQueryUserContext`，sihost 以 80270234 结束 | `NtAccessCheckByType` 的 PrincipalSelfSid 参数被忽略，访问控制表里的 S-1-5-10 永远不匹配 | `nt/token.cpp`：用给出的 SID 代替 S-1-5-10 |
+| Starting the shell's components gives 80070005 | When RPC sends a message under the identity of an impersonated user, the context handle of the ALPC security attribute is -2, meaning "the identity of the sending thread at this moment"; we ignored it and used the identity from the time of connecting (NETWORK SERVICE) | `nt/alpc.cpp`: -2 takes along the effective token of the sending thread; an unknown handle returns INVALID_HANDLE and is logged, and is no longer silently replaced by the connection's token |
+| UserManager refuses `UMgrQueryUserContext`, and sihost ends with 80270234 | The PrincipalSelfSid argument of `NtAccessCheckByType` was ignored, so S-1-5-10 in an access control list never matched | `nt/token.cpp`: the given SID takes the place of S-1-5-10 |
 
-之后的顺序【实测】：sihost 装入外壳组件 → MobileShellExt 调用 `UMgrLaunchShell` → UserManager 发布该状态（sihost 启动后约 0.16 秒）。
-发布的值是会话号，这里为 0；MobileUI 的回调不看值，只看是否发布【静态】。
+The order after that [measured]: sihost loads the shell's components → MobileShellExt calls `UMgrLaunchShell` → UserManager
+publishes the state (about 0.16 seconds after sihost starts). The published value is the session number, here 0; MobileUI's
+callback does not look at the value, only at whether it has been published [static].
 
-同时改正的两处（不限于 sihost）：
+Two more things corrected at the same time (not limited to sihost):
 
-- 线程栈的保护页：调用内核或内核代写用户缓冲时碰到保护页，现在和程序自己碰到时一样扩展栈；用尽时报 C00000FD。
-- `NtSetInformationProcess` 类 0x29（为纤程保留栈空间）以前只回答成功，所有纤程栈都落在同一地址。其它不认识的类当时也只回答成功；现在全部拒绝并写日志，见 02-kernel.md 第 3 节第 29 行。
+- Guard pages of thread stacks: when a call into the kernel, or the kernel writing to a user buffer on its behalf, hits a guard
+  page, the stack now grows just as when the program itself hits it; when the stack is used up, C00000FD is reported.
+- `NtSetInformationProcess` class 0x29 (reserving stack space for fibers) used to just answer success, so the stacks of all fibers
+  were at the same address. Other unknown classes also just answered success at that time; now all of them are refused and logged,
+  see 02-kernel.md section 3, row 29.
 
-没有 `--boot` 的会话现在要多等约 10 秒才结束，因为 sihost 一直运行；只影响测试时间。
+A session without `--boot` now takes about 10 seconds longer to end, because sihost keeps running; this affects only the time of
+the tests.
 
-## 6. 触摸
+## 6. Touch
 
-ISM.dll（在 dwm 里）是唯一直接读输入设备的组件，经 MinUser 使用 RIM 函数；之后由它经 CoreMessaging 送到各个窗口，不再经过内核。
-我们给它一块普通的 HID 触摸屏，不走自己的捷径。实现在 `win32k/rim.cpp`。
+ISM.dll (in dwm) is the only component that reads input devices directly, using the RIM functions through MinUser; from there it
+sends the input to the windows through CoreMessaging, no longer through the kernel. We give it an ordinary HID touch screen and
+take no shortcut of our own. The implementation is in `win32k/rim.cpp`.
 
 ```
-App（或 POCKETNT_INPUT 文件）→ 会话宿主 host.cpp → 会话内存里的环（64 个时刻）→ dwm 里的一个内核线程 → 完成 ISM 等待着的 NtRIMReadInput
+App (or the POCKETNT_INPUT file) → session host host.cpp → ring in session memory (64 moments) → a kernel thread in dwm → completes the NtRIMReadInput that ISM is waiting in
 ```
 
-环里保存的是“此刻哪些手指按着”，不是变化。按下、移动、抬起由读的一方与自己上次所知比较得出，所以即使落后超过 64 个时刻，也不会有手指永远按着。
+The ring holds "which fingers are down at this moment", not changes. Presses, moves and releases are found by the reading side, by
+comparison with what it last knew, so even if it falls more than 64 moments behind, no finger stays down for ever.
 
-### 登记的类型【静态，触摸一项实测】
+### Registered types [static; the touch one measured]
 
-| 类型（十六进制） | 1 | 2 | 4 | 8 | 10 | 20 |
+| Type (hexadecimal) | 1 | 2 | 4 | 8 | 10 | 20 |
 |---|---|---|---|---|---|---|
-| 设备 | 鼠标 | 键盘 | 笔 | 触摸板 | **触摸屏** | 其它 HID（三次） |
-| 缓冲长度 | F0 | 78 | 108 | 3A8 | 6F0 | 28、28、1 |
+| Device | mouse | keyboard | pen | touchpad | **touch screen** | other HID (three times) |
+| Buffer length | F0 | 78 | 108 | 3A8 | 6F0 | 28, 28, 1 |
 
-后三种指针设备的长度都是 0x60 + 触点数 × 0xA8：笔 1、触摸板 5、触摸屏 10。现在只有触摸屏存在；其它类型可以登记，读请求一直等待。
+The length for the last three pointer devices is always 0x60 + number of contacts × 0xA8: pen 1, touchpad 5, touch screen 10. At
+present only the touch screen exists; the other types can be registered, and their read requests wait for ever.
 
-### 顺序【实测】
+### Order of events [measured]
 
-1. `NtRIMRegisterForInput(类型, 用途*, 个数, 仅观察者用*, 设备事件, 定时器, 定时器, 上下文, 回调, 管理器*)`：有触摸屏时立即设置设备事件。
-2. `NtRIMOnPnpNotification`：对新设备调用一次用户回调，编号 2，参数 0x30 字节：管理器、设备句柄、2（到来；3 为离开）、2（HID）、未知、用途 4、用途页 0xD、上下文、回调。
-3. 在回调里 ISM 依次调用 `GetDevicePreparsedData`（先问长度）、`GetDeviceProperties`、`GetSourceProcessId`。
-4. `NtRIMReadInput(管理器, 缓冲*, 长度, 事件, 设备*, 类型*, IO_STATUS_BLOCK*)`。已有一个读在等待时再读，回答成功，原来的继续等：ISM 在设备到来后会这样做。
+1. `NtRIMRegisterForInput(type, usages*, count, for observers only*, device event, timer, timer, context, callback, manager*)`: if
+   there is a touch screen, the device event is set at once.
+2. `NtRIMOnPnpNotification`: calls the user callback once for a new device, number 2, with an argument of 0x30 bytes: manager,
+   device handle, 2 (arrival; 3 is departure), 2 (HID), unknown, usage 4, usage page 0xD, context, callback.
+3. In the callback ISM calls, in this order, `GetDevicePreparsedData` (asking for the length first), `GetDeviceProperties`,
+   `GetSourceProcessId`.
+4. `NtRIMReadInput(manager, buffer*, length, event, device*, type*, IO_STATUS_BLOCK*)`. Another read while one is already waiting
+   gets the answer success, and the first one goes on waiting: ISM does this after a device has arrived.
 
-HID 描述数据：ISM 只用 `HidP_GetCaps` 取用途和用途页，所以给出的数据只有文件头和这两项，不描述任何字段【静态】。以后若有别的程序要解析报告，需要补全。
-`GetDeviceProperties` 给出触摸屏所在的 HMONITOR；ISM 用它的左上角把坐标换成相对于屏幕的。
+HID description data: ISM uses only `HidP_GetCaps`, to get the usage and the usage page, so the data we give has only the file
+header and these two items and describes no field [static]. If another program ever wants to parse reports, this has to be
+completed. `GetDeviceProperties` gives the HMONITOR on which the touch screen is; ISM uses its top left corner to turn the
+coordinates into ones relative to the screen.
 
-### 帧的布局（ISM 15254 读取的部分）【静态】
+### Layout of a frame (the part that ISM 15254 reads) [static]
 
-| 帧头偏移 | 内容 | 触点偏移（每个 0xA8） | 内容 |
+| Offset in the frame header | Content | Offset in a contact (0xA8 each) | Content |
 |---|---|---|---|
-| 18 | 触点数 | 8（u16） | 指针号 |
-| 28（u64） | ISM 原样传下去，含义不明；填 0 | 10 起 | 即公开的 `POINTER_TOUCH_INFO`：10 类型（2 = 触摸），14 指针号，18 帧号，1C 标志，20 设备 |
-| 34 | 没有触点了；只对触摸板读取 | 30、40 | 像素坐标、原始像素坐标；ISM 读后者 |
-| 3C、40（u64） | 毫秒、性能计数器 | 38、48 | 百分之一毫米 |
-| 58（u64） | 触点数组的地址（紧接帧头） | 9C、A0 | 压力；未知，填 0 |
+| 18 | number of contacts | 8 (u16) | pointer number |
+| 28 (u64) | ISM passes it on as it is, meaning unknown; we fill in 0 | from 10 on | the public `POINTER_TOUCH_INFO`: 10 type (2 = touch), 14 pointer number, 18 frame number, 1C flags, 20 device |
+| 34 | no contacts left; read only for the touchpad | 30, 40 | pixel coordinates, raw pixel coordinates; ISM reads the latter |
+| 3C, 40 (u64) | milliseconds, performance counter | 38, 48 | hundredths of a millimetre |
+| 58 (u64) | address of the array of contacts (directly after the frame header) | 9C, A0 | pressure; unknown, we fill in 0 |
 
-指针号每次按下都是新的；App 的手指号可以重复使用。
+The pointer number is new for every press; the app's finger numbers may be reused.
 
-### App 与内核之间的多点协议
+### The multi-touch protocol between the app and the kernel
 
-一行文本、一个换行，表示同一时刻的**全部**手指，UTF-8/ASCII，字段之间一个空格：
+One line of text with one line feed stands for **all** fingers at one moment, UTF-8/ASCII, with one space between fields:
 
 ```
-T <毫秒> <手指数> [<手指号> <状态> <x> <y>]…\n
+T <milliseconds> <number of fingers> [<finger number> <state> <x> <y>]…\n
 ```
 
-| 字段 | 含义 |
+| Field | Meaning |
 |---|---|
-| 毫秒 | 十进制，`MotionEvent.getEventTime()`；内核目前只检查格式，时间用收到的时刻 |
-| 手指数 | 0 到 10；0 表示全部离开 |
-| 手指号 | 0 到 2³²−1，`getPointerId()` |
-| 状态 | `d` 按下，`m` 按着（移动或没动），`u` 抬起，`c` 被系统取消 |
-| x、y | 桌面的像素，整数，与 `m` 行相同；超出屏幕的收到边上 |
+| milliseconds | decimal, `MotionEvent.getEventTime()`; the kernel at present only checks the format and uses the time of arrival |
+| number of fingers | 0 to 10; 0 means that all have left |
+| finger number | 0 to 2³²-1, `getPointerId()` |
+| state | `d` pressed, `m` held down (moved or not), `u` released, `c` cancelled by the system |
+| x, y | pixels of the desktop, integers, the same as in the `m` line; anything outside the screen is moved to its edge |
 
-- 例：`T 5012 2 0 m 110 200 1 d 700 2000`：0 号移动，同时 1 号按下。
-- 之前按着而这一行没有写到的手指算抬起。`d` 遇到同号还按着的手指，先抬起旧的。
-- 一帧里有 `c` 时，这一帧抬起的都带取消标志；`ACTION_CANCEL` 把所有手指写成 `c`。
-- 格式不对的行整行忽略。
-- 旧的 `m <x> <y> <按钮>` 仍然有效：手机上按钮 1 就是一根手指（号码 0），没有按钮的移动忽略。其它行不变。两种不要混用。
+- Example: `T 5012 2 0 m 110 200 1 d 700 2000`: number 0 moves, and at the same time number 1 is pressed.
+- A finger that was down before and is not written in this line counts as released. When `d` meets a finger of the same number
+  that is still down, the old one is released first.
+- When a frame contains `c`, all releases in this frame carry the cancelled flag; `ACTION_CANCEL` writes all fingers as `c`.
+- A line with a wrong format is ignored as a whole.
+- The old `m <x> <y> <buttons>` is still valid: on the phone button 1 is simply one finger (number 0), and moves without a button
+  are ignored. The other lines are unchanged. Do not mix the two.
 
-### 验证
+### Verification
 
-- 【实测】`touch` 测试按 ISM 的方式登记并读取，核对设备、描述数据、两指、重复按下、取消、旧协议。
-- 【实测】正常启动中 dwm 里的 ISM：18 帧进入它的触摸处理函数，18 帧都以 0 返回（用 `POCKETNT_BREAK` 查看）。
-- 【实测】命中测试和应用收到触摸：oobe（首次开机向导）的页面在屏幕上，点按它的按钮会翻到下一页，欢迎、区域、日期、Wi-Fi 各页都走过（后两页在许可页之后，是在一块误点了“接受”的测试盘上看到的，那块盘已经删除）。
-- 【未查明】外壳自己画在 dwm 里的东西（导航栏的三个键、操作中心里的按钮）不响应点按，而边缘滑动和 Start 能用；ISM 读了帧但没有交给任何人。
+- [measured] The `touch` test registers and reads the way ISM does, and checks the device, the description data, two fingers,
+  repeated presses, cancelling, and the old protocol.
+- [measured] ISM in dwm in a normal boot: 18 frames entered its touch handler, and all 18 returned 0 (seen with `POCKETNT_BREAK`).
+- [measured] Hit testing, and apps receiving touch: with the pages of oobe (the wizard of the first boot) on the screen, tapping a
+  button goes on to the next page; the pages for welcome, region, date and Wi-Fi have all been gone through (the last two come
+  after the licence page and were seen on a test drive on which "Accept" had been tapped by mistake; that drive has been deleted).
+- [not determined] What the shell itself draws in dwm (the three keys of the navigation bar, the buttons in Action Center) does
+  not react to taps, while edge swipes and Start work; ISM reads the frames but gives them to nobody.
 
-### 用脚本点按时的规则
+### Rules for tapping by script
 
-每次点按之前都要确认屏幕上是哪一页，不能按时间盲点：各页的“下一步”与许可页的 **“接受”在同一位置**，页面何时出现也不固定。
-许可协议由用户本人决定，脚本不接受。做法：把标题区的像素求和，与允许点按的页面名单比较，许可页不在名单里；对不上就不点。
-只用于查看后面各页的盘要标明“仅供调试”，不能进入镜像或 App。
+Before every tap, make sure which page is on the screen; never tap blindly by time: "Next" on the pages and **"Accept" on the
+licence page are in the same place**, and when a page appears is not fixed either. The licence agreement is for the user in person
+to decide, and scripts do not accept it. How it is done: sum up the pixels of the title area and compare the sum with a list of
+pages on which tapping is allowed; the licence page is not on the list, and without a match there is no tap. A drive that serves
+only to look at the later pages must be marked "for debugging only" and must not get into the image or the app.
 
-### 没有实现
+### Not implemented
 
-`NtRIMDeviceIoControl`、`NtRIMSetTestModeStatus`、观察者（`*InputObserver*`、`ObserveNextInput`）、`NtRIMAreSiblingDevices` 和 26 个 `NtMIT*`。
-到目前为止的启动中没有人调用它们【实测】；一旦被调用，会按各自的返回类型失败并写日志（02-kernel.md 第 4 节）。两个登记用的定时器从不触发。
+`NtRIMDeviceIoControl`, `NtRIMSetTestModeStatus`, observers (`*InputObserver*`, `ObserveNextInput`), `NtRIMAreSiblingDevices` and
+26 `NtMIT*`. Nothing has called them in the boots so far [measured]; if one is called, it fails according to its own return type
+and is logged (02-kernel.md section 4). The two timers given at registration never fire.
 
-`NtMITUpdateInputGlobals`（win32k/mit.cpp）已实现：ISM 用它报告“有人在操作”。它更新最后输入时间（SERVERINFO +0x1500），并最多每 0.5 秒发布一次
-`WNF_ISM_LAST_USER_ACTIVITY`（0x418B1D24A3BC0835，没有数据），ShellChrome.dll 和 startmenu.dll 里都有这个状态名。只有窗口管理器可以调用。做法来自 win32kbase【静态】，dwm 启动时调用一次【实测】。
+`NtMITUpdateInputGlobals` (win32k/mit.cpp) is implemented: ISM uses it to report that "somebody is using the device". It updates
+the time of the last input (SERVERINFO +0x1500) and publishes `WNF_ISM_LAST_USER_ACTIVITY` (0x418B1D24A3BC0835, no data) at most
+once every 0.5 seconds; both ShellChrome.dll and startmenu.dll contain this state name. Only the window manager may call it. The
+behaviour comes from win32kbase [static]; dwm calls it once when it starts [measured].
 
-### 屏幕键盘需要一个启用了的键盘
+### The on-screen keyboard needs a keyboard that is enabled
 
-FingerKB.dll 向 InputLocaleManager 要已启用的键盘，得到空列表时故意写空指针结束进程（fingerkb+3062d4，dwm 以 C0000005 结束）。镜像里所有语言的
-`Input\Locales\loc_*\InputMethods\*\Enabled` 都是 0：真机上由制造商的定制打开，即 `Microsoft.Input.InputServer.policy.xml` 里的
-`TextInput/PreEnabledKeyboard/<语言>.<序号>`，写到 `HKLM\Software\Microsoft\Input\BootRequest`，值名 `en-US.1`，DWORD 1。
-【实测】写入后的下一次启动取走这个请求，并把 `loc_0409\InputMethods\1\Enabled` 改为 1。这个值属于镜像，已加入。
+FingerKB.dll asks InputLocaleManager for the enabled keyboards, and when it gets an empty list it ends the process by writing to a
+null pointer on purpose (fingerkb+3062d4, dwm ends with C0000005). In the image `Input\Locales\loc_*\InputMethods\*\Enabled` is 0
+for all languages: on a real phone the manufacturer's customisation turns one on, namely
+`TextInput/PreEnabledKeyboard/<language>.<index>` in `Microsoft.Input.InputServer.policy.xml`, written to
+`HKLM\Software\Microsoft\Input\BootRequest`, value name `en-US.1`, DWORD 1.
+[measured] The next boot after writing it takes this request and changes `loc_0409\InputMethods\1\Enabled` to 1. This value
+belongs to the image and has been added there.
 
-### 导航窗口（win32k/navigation.cpp）
+### Navigation windows (win32k/navigation.cpp)
 
-外壳组合各应用画面的办法：应用的 CoreUIComponents 用 `NtModerncoreRegisterNavigationWindowHandle` 登记自己的窗口，内核给每个窗口一个系统视觉对象；
-应用用 `NtUserCreateDCompositionHwndTarget` 把画面挂上去，dwm 用 `NtModerncoreGetNavigationWindowVisual` 取得它并放进自己的树。【实测】
+How the shell composes the pictures of the apps: the app's CoreUIComponents registers its window with
+`NtModerncoreRegisterNavigationWindowHandle`, and the kernel gives each window a system visual; the app attaches its picture to it
+with `NtUserCreateDCompositionHwndTarget`, and dwm gets it with `NtModerncoreGetNavigationWindowVisual` and puts it into its own
+tree. [measured]
 
-- 只有自己进程登记的窗口能取得目标，每个窗口一次；进程结束时窗口随之去掉。
-- mshtml 以前在 oobe 里另外登记一个窗口，没有人取它的视觉对象，许可页的正文因此是空的。原因是 SuiteMask 缺 PhoneNT 位（02-kernel.md 第 5 节）；现在它走手机的路径，不再登记窗口，正文能显示【实测】。
+- Only a window registered by the process itself can get the target, once per window; when the process ends, the window goes with
+  it.
+- mshtml used to register another window in oobe whose visual nobody fetched, and the text of the licence page was therefore
+  empty. The cause was that the PhoneNT bit was missing in SuiteMask (02-kernel.md section 5); now mshtml takes the phone's path
+  and no longer registers a window, and the text is shown [measured].
 
-### 键盘和手机的按键（win32k/rim.cpp、input.cpp）
+### The keyboard and the phone's keys (win32k/rim.cpp, input.cpp)
 
-手机外壳里没有哪个 win32k 窗口拥有焦点，所以键只能像触摸一样，由 dwm 里的 ISM 通过 RIM 自己读。以前内核没有这样的设备，
-音量键、返回键和真键盘的键都“发给线程 0 的窗口 0”，没有任何作用【实测】。现在 `NtRIMRegisterForInput` 有三个设备：
+In the phone's shell no win32k window has the focus, so keys can only be read as touch is, by ISM in dwm itself through RIM. The
+kernel used to have no such device, and the volume keys, the back key and the keys of a real keyboard were all "sent to window 0
+of thread 0", with no effect at all [measured]. Now `NtRIMRegisterForInput` has three devices:
 
-| 设备 | 登记的类型 | 数据 |
+| Device | Registered type | Data |
 |---|---|---|
-| 触摸屏 | 0x10 | 帧，见上 |
-| 键盘 | 2 | `KEYBOARD_INPUT_DATA`，每项 12 字节：单元、扫描码、标志（1 抬起，2 前缀 E0）、附加值；ISM 一次留 10 项的位置 |
-| 按键 | 0x20，用途 1 / 页 0x0C（consumer control） | HID 报告 7 字节：编号 0，然后最多三个正按住的用途，各 16 位 |
+| Touch screen | 0x10 | frames, see above |
+| Keyboard | 2 | `KEYBOARD_INPUT_DATA`, 12 bytes per entry: unit, scan code, flags (1 release, 2 prefix E0), extra value; ISM leaves room for 10 entries at a time |
+| Keys | 0x20, usage 1 / page 0x0C (consumer control) | HID report of 7 bytes: number 0, then at most three usages that are held down, 16 bits each |
 
-登记 0x20 时第 3、4 个参数是用途的个数和表，每项 {用途, 页} 各 16 位【静态，测试核对】。
+When 0x20 is registered, arguments 3 and 4 are the number of usages and the table of them, each entry {usage, page}, 16 bits each
+[static, checked by a test].
 
-**为什么按键要单独一个设备。**【实测】同样的键从键盘来时，音量键有效（出现音量条），返回键没有任何作用。ISM 把用途换成按键编号，再交给外壳
-（`System\RawShellButtonRouterInput`）【静态】：
+**Why the keys need a device of their own.** [measured] When the same keys come from the keyboard, the volume keys work (the
+volume bar appears), and the back key has no effect at all. ISM turns a usage into a button number and then passes it to the shell
+(`System\RawShellButtonRouterInput`) [static]:
 
-| 用途 | 按键编号 | 虚拟键 |
+| Usage | Button number | Virtual key |
 |---|---|---|
-| 0x224 | 2 | A6 返回 |
-| 0xE9 / 0xEA / 0xE2 | 5 / 6 / 26 | AF / AE / AD 音量加、减、静音 |
-| 0xB5 / 0xB6 / 0xB7 / 0xCD | 22 / 23 / 24 / 25 | B0 – B3 播放 |
-| 0x223、0x225、0x226、0x227、0x22A | 34、35、36、37、38 | AC、A7、A9、A8、AB |
-| 0x183、0x18A、0x192、0x194 | 30、31、32、33 | B5、B4、B7、B6 |
+| 0x224 | 2 | A6 back |
+| 0xE9 / 0xEA / 0xE2 | 5 / 6 / 26 | AF / AE / AD volume up, down, mute |
+| 0xB5 / 0xB6 / 0xB7 / 0xCD | 22 / 23 / 24 / 25 | B0 - B3 playback |
+| 0x223, 0x225, 0x226, 0x227, 0x22A | 34, 35, 36, 37, 38 | AC, A7, A9, A8, AB |
+| 0x183, 0x18A, 0x192, 0x194 | 30, 31, 32, 33 | B5, B4, B7, B6 |
 
-编号 13 以上的，ISM 按 `ButtonsAsVKeys`（镜像里是 1）又换回虚拟键；它自己的那张表与上表一致，这就是上表的核对。
-搜索键 AA（用途 0x221）ISM 的这张表里没有，不起作用。
+Numbers from 13 up are turned back into virtual keys by ISM according to `ButtonsAsVKeys` (1 in the image); the table it has for
+this agrees with the one above, and that is the check of the table above. The search key AA (usage 0x221) is not in this table of
+ISM's and does nothing.
 
-设备的描述（`HIDP_PREPARSED_DATA`）由微软的 hid.dll 解析：头 0x2C 字节，之后每个字段 0x68 字节，之后每个集合 0x10 字节。字段标志的最低位
-不是“数组”，而是“同一数组在下一个字段里继续”；多写了这一位，hid.dll 会读到字段之外，用途少 1【实测】。
+The device's description (`HIDP_PREPARSED_DATA`) is parsed by Microsoft's hid.dll: a header of 0x2C bytes, then 0x68 bytes per
+field, then 0x10 bytes per collection. The lowest bit of a field's flags does not mean "array" but "the same array goes on in the
+next field"; with this bit set where it should not be, hid.dll reads beyond the fields, and there is 1 usage too few [measured].
 
-**一个键只走一条路**（`phone_takes`）：
+**A key takes only one way** (`phone_takes`):
 
-- 有焦点的 win32k 窗口照旧得到键盘的键；没有时才进键盘设备。按键和 Windows 键总归外壳。
-- 在哪里按下，就在哪里抬起，即使中间焦点变了。
-- 程序用 `SendInput` 发出的键不进这两个设备：以前也到不了那里，而且 ISM 自己也会发键。
-- Android 按住时一再送来的 `ACTION_DOWN`：键盘的键是重复（扫描码再来一次），按键没有重复，报告只说明谁被按住。
-- 画面离开屏幕（最后一个显示端发 `z 0 0` 或断开）时，按住的键全部抬起。
-- 读的一方落后超过 256 次时，改为比较状态，不会有键一直按着。
+- A win32k window with the focus gets the keyboard's keys as before; only when there is none do they go into the keyboard device.
+  The phone's keys and the Windows key always belong to the shell.
+- A key is released where it was pressed, even if the focus changed in between.
+- Keys that a program sends with `SendInput` do not go into these two devices: they did not get there before either, and ISM
+  itself sends keys too.
+- The `ACTION_DOWN` that Android sends again and again while a key is held: for a key of the keyboard it is a repetition (the scan
+  code comes once more); the phone's keys have no repetition, and the report only says which are held.
+- When the picture leaves the screen (the last display client sends `z 0 0` or disconnects), all keys that are held are released.
+- When the reading side falls more than 256 times behind, it compares states instead, so no key stays down for ever.
 
-键盘和按键没有列进设备清单（nt/pnp.cpp）：手机看到接有真键盘时，可能不再显示屏幕键盘【推断】。
+The keyboard and the keys are not in the list of devices (nt/pnp.cpp): if the phone saw that a real keyboard is attached, it might
+no longer show the on-screen keyboard [inferred].
 
-**看到的结果**【实测，图片；调试盘：越过了首次设置，没有人接受许可或隐私页】
+**What was seen** [measured, pictures; debug drive: the first setup was skipped, and nobody accepted the licence or privacy pages]
 
-- 音量加、减、静音：开始屏幕上出现 Windows 自己的音量条。
-- 返回：设置的“系统”页 → 设置首页 → 打开它的应用列表；屏幕键盘开着时先收起键盘。在开始屏幕上不变。
-- 设置的搜索框：`wifi`、两次退格、`12`、两次左键、`x` 得到 `wix12`；Shift、连字符、Home、End、Delete、回车（打开搜索结果）都正确；
-  一次按下加五次重复得到六个 `b`；按住 `c` 时画面离开屏幕，只有一个 `c`，也不再重复。
-- Windows 键回到开始屏幕。
-- 用真键盘打过字以后，左上角出现 `ENG`，屏幕键盘收起，在同一个输入框里再点也不出来；重新打开应用、焦点由触摸重新得到时又出现。音量键和返回键不引起这个。
+- Volume up, down, mute: Windows' own volume bar appears on Start.
+- Back: the "System" page of Settings → the home page of Settings → the app list from which it was opened; if the on-screen
+  keyboard is open, it is closed first. On Start nothing changes.
+- The search box of Settings: `wifi`, backspace twice, `12`, left arrow twice, `x` give `wix12`; Shift, hyphen, Home, End, Delete
+  and Enter (opens the search results) are all correct; one press with five repetitions gives six `b`; when the picture leaves the
+  screen while `c` is held, there is only one `c`, and it does not repeat any more.
+- The Windows key goes back to Start.
+- After typing with a real keyboard, `ENG` appears in the top left corner, the on-screen keyboard is closed, and tapping the same
+  input box again does not bring it back; it appears again after the app has been opened anew and the focus was gained by touch.
+  The volume keys and the back key do not cause this.
 
-### 一处死锁（已改正）
+### A deadlock (corrected)
 
-内核在整个 win32k 服务期间持有会话的用户锁，所以 `NtRIMReadInput` 的顺序是“用户锁 → `g_mu`”；分发输入的线程却是“`g_mu` → 用户锁”。
-分发时另一个有设备的管理器正好要下一次读，就互相等待，随后整个 Windows 停住【实测】。0.6 的内核里也有：测试 `readers` 用四个读者约 520 帧就停住；
-手机上那里只有触摸一个管理器有设备，按代码只可能在启动时遇到【推断】。现在两边都先取用户锁。
+The kernel holds the session's user lock during a whole win32k service, so the order in `NtRIMReadInput` is "user lock → `g_mu`",
+while in the thread that dispatches input it was "`g_mu` → user lock". If another manager with a device asked for its next read
+just while input was being dispatched, the two waited for each other, and then all of Windows stood still [measured]. The kernel
+of 0.6 has this too: the test `readers`, with four readers, stopped after about 520 frames; on the phone only one manager has a
+device there, the one for touch, and going by the code it could be hit only during boot [inferred]. Now both sides take the user
+lock first.
 
-## 7. 回归测试
+## 7. Regression tests
 
-| 测试 | 内容 |
+| Test | Content |
 |---|---|
-| `messages` | 线程之间的全部消息方式、同时等事件和消息；两个进程互相查对方窗口的号码、线程、进程，以及跨进程投递得到 1400 |
-| `queue` | CoreMessaging 的线程间工作：1000 件的顺序；与等窗口消息的线程往返 1000 次 |
-| `boot` | 增加一行 `NavigationServer Started`；`WNF_UMGR_SIHOST_READY` 现在应为 0 |
-| `stack` | 栈在程序、内核调用、纤程中的扩展和用尽 |
-| `touch` | 见第 6 节；触摸由 `run.sh` 在运行中写进 `POCKETNT_INPUT` 文件 |
-| `setting` | 进程、线程、令牌、注册表键的设置能读回；不认识的类得到 C0000003，长度不对得到 C0000004；没有实现的 win32k 服务的两种失败方式 |
-| `buttons` | 键盘和按键：重复、抬起、两个按键同时、`z 0 0`；按键的报告由微软的 hid.dll 解析；读者落后 300 次 |
-| `readers` | 四个管理器同时读 4000 次触摸 |
+| `messages` | All kinds of messages between threads, waiting for events and messages at the same time; two processes looking up each other's window numbers, threads and processes, and posting across processes giving 1400 |
+| `queue` | CoreMessaging's work between threads: the order of 1000 pieces; 1000 round trips with a thread that waits for window messages |
+| `boot` | One more line, `NavigationServer Started`; `WNF_UMGR_SIHOST_READY` must now be 0 |
+| `stack` | Growing and using up the stack in the program, in kernel calls and in fibers |
+| `touch` | See section 6; the touches are written by `run.sh` into the `POCKETNT_INPUT` file during the run |
+| `setting` | Settings of processes, threads, tokens and registry keys can be read back; an unknown class gives C0000003, a wrong length C0000004; the two ways in which win32k services that are not implemented fail |
+| `buttons` | Keyboard and keys: repetition, release, two keys at once, `z 0 0`; the report of the keys is parsed by Microsoft's hid.dll; a reader that is 300 times behind |
+| `readers` | Four managers read 4000 touches at the same time |
 
-进程之间的 CoreMessaging 由 `messages`（窗口号来自注册服务）和 `boot`（sihost 能就绪）间接覆盖；没有单独的测试，因为会话协议要求按微软内部的接口描述生成代码。
+CoreMessaging between processes is covered indirectly by `messages` (the window numbers come from the registration service) and
+`boot` (sihost becomes ready); there is no test of its own, because the session protocol requires code generated from Microsoft's
+internal interface descriptions.

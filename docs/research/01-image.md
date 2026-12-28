@@ -1,375 +1,537 @@
-# 01 由 CBS 包组装 C: 盘与注册表
+# 01 Assembling the C: drive and the registry from CBS packages
 
-工具：`crates/w10m-image`（Rust，宿主机运行）。输入 `work/cabs`、`DeviceImaging/*FM.xml`，输出 `work/rootfs/<配置>/`。
-标记：【实测】由工具或脚本对全部数据核对过，或在虚拟机里的 PocketNT 上跑过；【代码】读系统二进制的反汇编或字符串得出；【推断】没有直接证据。
+**English** · [简体中文](01-image.zh-CN.md)
 
-## 1. 结论
+Tool: `crates/w10m-image` (Rust, runs on the host). Input: `work/cabs`, `DeviceImaging/*FM.xml`; output: `work/rootfs/<profile>/`.
+Marks: [measured] checked against all the data by the tool or a script, or run on PocketNT in the virtual machine; [code] from the
+disassembly or the strings of the system's binaries; [inferred] no direct evidence.
+
+## 1. Conclusions
 
 | | full | core |
 |---|---|---|
-| 用途 | 接近零售机的完整镜像 + 命令行调试工具 | 到达 Start 和小型内置应用所需 |
-| 包 | 293 / 347 | 256 / 347 |
-| 微软的文件 | 8916 个，2934.4 MB | 7537 个，1977.9 MB |
-| 我们自己的文件 | 69 个 | 相同 |
-| PE：ARM64 / ARMNT / x86（资源、winmd） | 2560 / 1674 / 1283 | 2297 / 1663 / 1101 |
-| SOFTWARE（键 / 值 / 大小） | 105902 / 179683 / 32.6 MB | 105744 / 179217 / 32.6 MB |
-| SYSTEM（键 / 值 / 大小） | 11626 / 30829 / 4.7 MB | 6062 / 21213 / 3.3 MB |
-| SAM、SECURITY | 13 个用户、1781 个组（第 6 节） | 相同 |
-| 构建耗时 / 内存 | 11 s / 0.9 GB | 5–13 s / 0.7 GB |
+| Purpose | A complete image close to that of a retail phone + command line debugging tools | What is needed to reach Start and the small built-in apps |
+| Packages | 293 / 347 | 256 / 347 |
+| Microsoft's files | 8916, 2934.4 MB | 7537, 1977.9 MB |
+| Our own files | 69 | the same |
+| PE: ARM64 / ARMNT / x86 (resources, winmd) | 2560 / 1674 / 1283 | 2297 / 1663 / 1101 |
+| SOFTWARE (keys / values / size) | 105902 / 179683 / 32.6 MB | 105744 / 179217 / 32.6 MB |
+| SYSTEM (keys / values / size) | 11626 / 30829 / 4.7 MB | 6062 / 21213 / 3.3 MB |
+| SAM, SECURITY | 13 users, 1781 groups (section 6) | the same |
+| Build time / memory | 11 s / 0.9 GB | 5-13 s / 0.7 GB |
 
-大小未压缩，MB = 10^6 字节；不含 hive。除最后一行（较早测的）外，数字都是 0.7 的镜像的。
+Sizes are uncompressed, MB = 10^6 bytes, without the hives. All figures are those of the 0.7 image, except the last row, which was
+measured earlier.
 
-**发布过的镜像**：包里的 id 用 `w10m-pack info` 看；已装好的盘在 `.w10m-image` 里记着同一个 id。更新测试要用旧的一份，所以发布过的树和包都要留着，并用 `w10m-pack verify` 互相核对。
+**Released images**: `w10m-pack info` shows the id in a pack; an installed drive records the same id in `.w10m-image`. Update
+tests need the old copy, so the released trees and packs must all be kept, and checked against each other with `w10m-pack verify`.
 
 ```
-cd <项目根>
+cd <project root>
 cargo build --release --manifest-path crates/w10m-image/Cargo.toml
 crates/w10m-image/target/release/w10m-image build --profile crates/w10m-image/profiles/core.toml --out work/rootfs/core --replace
 ```
 
-其它子命令：`plan`（只列出取舍和大小）、`accounts`（账户清单及其输入的哈希，供 `guest/provision.sh` 使用）、`dump <hive> [键] [--depth n] [--raw]`、`verify <盘>`、`manifest <wcp.dll> <文件>`。
-用于已启动过的盘（见 06 第 9 节）：
+Other subcommands: `plan` (only lists what is taken and left out, and the sizes), `accounts` (the list of accounts and the hash of
+its inputs, used by `guest/provision.sh`), `dump <hive> [key] [--depth n] [--raw]`, `verify <drive>`, `manifest <wcp.dll> <file>`.
+For drives that have been started (see 06, section 9):
 
-- `settle <盘>`：把注册表日志 `POCKETNT.JOURNAL` 合并进 hive，包括程序自己装载的 hive，按内核重放的规则做；找不到位置的记录会列出来。
-- `provisioned`：把一次首次启动的变化变成一个目录；`build --provisioned 目录` 把它合并进镜像。
-- `digest <构建>`：盘的 SHA-256，两者靠它确认是同一块盘。
+- `settle <drive>`: merges the registry journal `POCKETNT.JOURNAL` into the hives, including the hives that programs loaded
+  themselves, by the rules of the kernel's replay; records whose place cannot be found are listed.
+- `provisioned`: turns the changes made by one first start into a directory; `build --provisioned directory` merges it into the
+  image.
+- `digest <build>`: the SHA-256 of a drive, by which the two make sure that it is the same drive.
 
-`verify` 还检查：AntiTheftSvc 有 RPC 触发器；镜像里没有属于某一部手机或某个用户的内容（机器标识、密钥、用户在首次设置里的回答，见 06 第 9 节）；
-微软随应用带来的许可证文件原样保留，与 `Programs\CommonFiles\Xaps` 里的原件相同。core 和 full 都通过【实测】。
-两个旧格式的 hive（`settings.dat`、`BCD-Template`）工具读不了，`verify` 会列出它们。
+`verify` also checks: AntiTheftSvc has an RPC trigger; the image contains nothing that belongs to one particular phone or user
+(machine identifiers, keys, the user's answers in the first setup, see 06, section 9);
+the licence files that Microsoft ships with the apps are kept as they are, identical to the originals in
+`Programs\CommonFiles\Xaps`. core and full both pass [measured].
+The tool cannot read two hives in an old format (`settings.dat`, `BCD-Template`); `verify` lists them.
 
-**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，0.7 有 21 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
+**Our own files**: files that do not come from Microsoft are written in `[[ours]]` in the profile. 0.7 has 21 of them, and another
+48 belong to our apps (`own-apps.toml`). 0.6 had only 18: no `pntcamera.dll`, `pntspeaker.dll` or `setup.exe`.
 
-| 文件 | 用途 | 构建前先运行 |
+| File | Purpose | Run before the build |
 |---|---|---|
-| `Windows\System32\pntd3d.dll` | 手机显卡的 Direct3D 11 驱动，见 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`；构建时就要用这个文件名，因为它写在文件里 |
-| `Windows\System32\pntcamera.dll` | 手机的相机，作为 Media Foundation 的媒体源，见 09。32 位的一份还没有运行过，暂不放入 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`；输出的文件名写在文件里，换了名字散列就不同 |
-| `Windows\System32\pntspeaker.dll` | 声音输出，见下面“声音只需要一个文件” | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |
-| `Programs\W10M\setup.exe` | 服务 W10MApps，见 11 | `apps/build.py setup` |
-| `Windows\SysArm32\forwarders` 里的 17 个 DLL | 给 32 位程序的 `kernel32.dll` 等转发文件，见 04 第 12.4 节 | `bash kernel/driver/forwarders/build.sh work/build/driver/forwarders` |
+| `Windows\System32\pntd3d.dll` | The Direct3D 11 driver for the phone's graphics processor, see 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`; build it under exactly this file name, because the name is written into the file |
+| `Windows\System32\pntcamera.dll` | The phone's camera, as a media source of Media Foundation, see 09. The 32-bit copy has not been run yet and is left out for now | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`; the name of the output file is written into the file, so another name gives another hash |
+| `Windows\System32\pntspeaker.dll` | Sound output, see "Sound needs only one file" below | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |
+| `Programs\W10M\setup.exe` | The service W10MApps, see 11 | `apps/build.py setup` |
+| 17 DLLs in `Windows\SysArm32\forwarders` | Forwarding files for 32-bit programs, `kernel32.dll` and others, see 04, section 12.4 | `bash kernel/driver/forwarders/build.sh work/build/driver/forwarders` |
 
-- 同样的源码得到同样的文件【实测】。profile 里有每个文件的 SHA-256，`build` 和 `verify` 只接受这一个；源码改了就要改 profile。`verify` 默认读 `profiles/full.toml`，可用 `--profile` 指定。
-- 它们没有签名，也不在 `signed.tsv` 里，所以不能在受保护进程里运行。所有者和权限与 `rights_of` 指定的微软文件相同，写在 `security.tsv`；
-  没有一个包有的目录（这里是 `SysArm32\forwarders`）得到那个微软文件所在目录的权限。
-- 可以整块去掉的规则（2026-12-27）：另写一个 profile 文件，由 `full.toml` 用一行 `includes = ["own-apps.toml"]` 加进来，它的规则排在最后；删掉这一行就完全没有这一块，`core.toml` 也跟着变。
-  我们自己的应用、开发者模式和默认应用就是这样放的：`own-apps.toml` 有六个应用的 48 个文件和 11 个注册表值，没有开发者模式的值（见下）；服务 W10MApps 不在这一块里，它的规则在 `full.toml` 末尾，任何镜像都有。`setup.exe` 或应用重新构建后，profile 里的校验和要一起换，否则构建会停下。带和不带这一块的镜像都构建过，`verify` 都通过，差别只有应用的文件和 `DefaultApplications` 的 7 个值。
-- 发布前要看 `verify` 的最后一行 `consent`（2026-12-27）。它只看盘本身，不看 profile，因此镜像里多出来的东西也看得到：名字以 `W10M.` 开头的应用包（来自盘上所有 `AppxManifest.xml`）、
-  开发者模式或旁加载是否打开（`AppModelUnlock` 和两处策略键）、哪些扩展名默认由我们的应用打开。它只报告，只有一种情况会失败：镜像自己带有开发者模式或旁加载的值（0 也算，它表示用户关掉了），或带有 setup.exe 的记号 `W10MApps\DeveloperMode`。不带这一块的镜像必须是：
-  `consent      own apps: none; developer mode: off; default apps of ours: none`，后面跟着 Wi-Fi 的状态。带应用和不带应用的旁路构建（core）都试过【实测】。现在的 profile 应当得到：六个应用（Browser、Calculator、Camera、Clock、Notes、Photos）、`developer mode: off in the image, switched on by setup.exe for our apps`（盘上有我们的应用，`setup.exe` 里也有这个值的名字，才这样写）、`.bmp .gif .htm .html .jpeg .jpg .png http https .txt .csv`，最后是 `Wi-Fi: off`。
-- Wi-Fi 也是单独的一块，`wifi.toml`（2026-12-27），0.7 里没有，和加入网络的功能一起放进 0.8：内核和 `pntwifi.dll` 必须都带加入网络的补丁；少一个，Wi-Fi 页就会要一个没有去处的密码。加进来的办法是在 `includes` 里写上 `"wifi.toml"`，不必改别的：
-  `start = "package"` 让 WlanSvc 按微软包里的值启动，不管 `full.toml` 里“禁用”的规则。两种都构建过【实测】；`verify` 的最后一行写 `Wi-Fi: on`、`off`，或 `INCOMPLETE`（WlanSvc 和 pntwifi 只有一个能启动，这时内核不给适配器）。
-- 声音只需要一个文件，`pntspeaker.dll`（2026-12-27），和带声音的内核一起用；三个声音服务在 profile 里仍是“按需”，内核看到这个文件、应用也装好以后自己启动它们。服务 W10MApps 的 `ChecksApps` 和 `setup.exe` 1.3.0 也是一对，缺一个内核就不会写 `POCKETNT.APPS`。
-- 开发者模式的开关在更新后保持用户的选择（2026-12-27）【实测，在开发机上，0.6.1 的注册表和一份真实的日志】：0.7 的镜像不带这个值，由 `setup.exe` 1.3.2 在 Windows 自己的部分装完后写一次 1，并记下 `W10MApps\DeveloperMode` = 1；原因见 06-provisioning.md 第 5 节。用户没有动过、由旧的试验镜像带来的 1 在更新时随旧镜像一起去掉（关掉又打开过的也一样），再由 `setup.exe` 写上（用删掉这个值的办法测过，没有在更新后的盘上测）；从 0.6.1 更新时，日志里的 0 或 1 都不变；在“设置”里关掉以后（`SetIsDeveloperModeEnabled` 写 0，不删除），日志里的 0 在以后的更新中都留下，
-  不管是在 0.6.1 上还是在带应用的镜像上关的。关掉后 Windows 不再打开我们的应用。程序改过的 `DefaultApplications` 值同样留下。
-- 整个文件夹都是我们的时候（2026-12-27）：`[[directory]]` 可以写 `rights = '<SDDL>'`，下面的 `[[ours]]` 就不写 `rights_of`。`security.tsv` 只多一行，内核把它传给下面的一切，包括 Windows 以后放进去的文件。
-  微软的包已经有的目录、中间另有权限的目录、不能继承的 SDDL，都会使构建失败。现在用它的是 `Programs\W10M`。
-- 转发文件配旧内核没有害处，只是找不到【推断，没有测】。
-- **`pntd3d.dll` 只能配 2026-12-26 14:45 之后的内核。** 更早的内核只要看到这个文件就给所有程序用显卡驱动，不看 App 的开关：用旧内核测试 dwm，
-  它装载的是 pntd3d.dll 而不是 WARP，画面颜色不对；新内核默认仍用 WARP，dwm 测试通过【实测】。旧内核要设 `POCKETNT_GPU=0`，或者从盘上删掉这个文件。
+- The same source gives the same files [measured]. The profile holds the SHA-256 of each file, and `build` and `verify` accept
+  only that one; when the source changes, the profile has to change. `verify` reads `profiles/full.toml` by default; `--profile`
+  names another.
+- They are not signed and not in `signed.tsv`, so they cannot run in a protected process. Their owner and rights are those of the
+  Microsoft file that `rights_of` names, and are written in `security.tsv`; a directory that is in no package (here
+  `SysArm32\forwarders`) gets the rights of the directory which that Microsoft file is in.
+- Rules that can be removed as one block (2026-12-27): they are written in a separate profile file, which `full.toml` brings in
+  with the single line `includes = ["own-apps.toml"]`, and they come last. Delete that line and the whole block is gone, from
+  `core.toml` too.
+  Our own apps, developer mode and the default apps are done this way: `own-apps.toml` has the 48 files of six apps and 11
+  registry values, but not the value for developer mode (see below). The service W10MApps is not in this block; its rules are at
+  the end of `full.toml`, and every image has it. After `setup.exe` or an app is rebuilt, the checksums in the profile must be
+  changed with it, or the build stops. Images with and without this block have both been built, and both pass `verify`; they
+  differ only in the files of the apps and in 7 values of `DefaultApplications`.
+- Before a release, look at the last line of `verify`, `consent` (2026-12-27). It looks only at the drive itself, not at the
+  profile, so it also sees what has got into the image without being asked for: app packages whose name begins with `W10M.` (from
+  every `AppxManifest.xml` on the drive), whether developer mode or sideloading is on (`AppModelUnlock` and two policy keys), and
+  which file name extensions our apps open by default.
+  It only reports, and fails in a single case: when the image itself carries a value for developer mode or sideloading (0 counts
+  too, it means that the user turned it off), or setup.exe's mark `W10MApps\DeveloperMode`. An image without this block must give:
+  `consent      own apps: none; developer mode: off; default apps of ours: none`, followed by the state of Wi-Fi. Side builds
+  (core) with and without the apps have both been tried [measured]. The present profile should give: six apps (Browser,
+  Calculator, Camera, Clock, Notes, Photos), `developer mode: off in the image, switched on by setup.exe for our apps` (written
+  only when our apps are on the drive and `setup.exe` contains the name of this value),
+  `.bmp .gif .htm .html .jpeg .jpg .png http https .txt .csv`, and at the end `Wi-Fi: off`.
+- Wi-Fi is a separate block too, `wifi.toml` (2026-12-27). It is not in 0.7, and goes into 0.8 together with the function for
+  joining networks: the kernel and `pntwifi.dll` must both have the patch for joining; if one lacks it, the Wi-Fi page asks for a
+  password that has nowhere to go. To bring it in, write `"wifi.toml"` in `includes`; nothing else needs to change:
+  `start = "package"` lets WlanSvc start as the value in Microsoft's package says, whatever the "disabled" rule in `full.toml`.
+  Both have been built [measured]; the last line of `verify` says `Wi-Fi: on`, `off`, or `INCOMPLETE` (only one of WlanSvc and
+  pntwifi can start; the kernel then offers no adapter).
+- Sound needs only one file, `pntspeaker.dll` (2026-12-27), used together with a kernel that has sound; the three sound services
+  are still "on demand" in the profile, and the kernel starts them itself once it sees this file and the apps are installed.
+  `ChecksApps` of the service W10MApps and `setup.exe` 1.3.0 are a pair as well: if one is missing, the kernel does not write
+  `POCKETNT.APPS`.
+- The switch for developer mode keeps the user's choice after an update (2026-12-27) [measured, on the development machine, with
+  the registry of 0.6.1 and a real journal]: the 0.7 image does not carry this value; `setup.exe` 1.3.2 writes 1 once, after
+  Windows' own part has been installed, and notes `W10MApps\DeveloperMode` = 1; for the reason see 06-provisioning.md, section 5.
+  A 1 that came with an old trial image and that the user never touched is removed in the update together with the old image (the
+  same if it was turned off and on again), and `setup.exe` then writes it (tested by deleting this value, not on an updated
+  drive). In an update from 0.6.1, a 0 or 1 in the journal stays as it is. After it has been turned off in Settings
+  (`SetIsDeveloperModeEnabled` writes 0, it does not delete), the 0 in the journal survives all later updates, whether it was
+  turned off on 0.6.1 or on an image with the apps. Once it is off, Windows no longer opens our apps. Values of
+  `DefaultApplications` that a program has changed are kept in the same way.
+- When a whole folder is ours (2026-12-27): `[[directory]]` can have `rights = '<SDDL>'`, and the `[[ours]]` below it then have no
+  `rights_of`. `security.tsv` gets only one more line, and the kernel passes it on to everything below, including files that
+  Windows puts there later.
+  A directory that Microsoft's packages already have, a directory in between with rights of its own, or an SDDL that cannot be
+  inherited makes the build fail. At present `Programs\W10M` uses it.
+- The forwarding files do no harm with an old kernel; they are just not found [inferred, not tested].
+- **`pntd3d.dll` can only be paired with kernels from after 2026-12-26 14:45.** Earlier kernels give every program the graphics
+  driver as soon as they see this file, whatever the app's switch says: in a test of dwm with an old kernel, it loaded pntd3d.dll
+  instead of WARP, and the colours of the picture were wrong; the new kernel still uses WARP by default, and the dwm test passes
+  [measured]. With an old kernel, set `POCKETNT_GPU=0` or delete this file from the drive.
 
-输出：`c/` 是盘的内容；`report.json` 列出每个包、每条规则的理由和丢弃量；`security.tsv` 是文件和目录的 SDDL（6900 余条，宿主文件系统存不下）；
-`security.bin` 是同样的内容，供内核直接映射（`src/packed.rs`；格式和用法见 02-kernel.md 第 24 节）。它带着版本号和 `security.tsv` 的 SHA-256，`verify` 核对两者一致。其中五个目录（C: 的根、`Data`、`Data\Users` 等）没有一个包说过，是我们定的（`UNSAID`）；有包说了的话，构建会停下；
-`attributes.tsv` 是非默认的文件属性（306 条：路径、制表符、十六进制的 FILE_ATTRIBUTE_*），交给 `w10m-pack --attributes`；
-`absent.tsv` 是包里有、盘上没有的程序模块（core 330 个，full 109 个），供 `verify` 使用；
-`signed.tsv` 是微软签名的程序：SHA-256、签名级别、允许的受保护进程种类、路径（core 4918 个），内核据此决定谁可以在受保护进程里运行。
-同样输入两次构建，整个输出目录逐字节相同【实测】。失败的构建只留下 `<out>.partial`；`--replace` 先换名再删旧的。
+Output: `c/` is the content of the drive; `report.json` lists every package, and for every rule its reason and how much it
+dropped; `security.tsv` is the SDDL of files and directories (over 6900 entries, which the host's file system cannot store);
+`security.bin` is the same content for the kernel to map directly (`src/packed.rs`; for the format and its use see 02-kernel.md,
+section 24). It carries a version number and the SHA-256 of `security.tsv`, and `verify` checks that the two agree. For five of
+the directories (the root of C:, `Data`, `Data\Users` and so on) no package says anything, and we decided (`UNSAID`); if a package
+does say something, the build stops;
+`attributes.tsv` has the file attributes that are not the default (306 entries: path, tab, FILE_ATTRIBUTE_* in hexadecimal), for
+`w10m-pack --attributes`;
+`absent.tsv` has the program modules that are in the packages but not on the drive (330 for core, 109 for full), for `verify`;
+`signed.tsv` has the programs signed by Microsoft: SHA-256, signing level, the kinds of protected process allowed, path (4918 for
+core); by it the kernel decides what may run in a protected process.
+Two builds from the same input give an output directory that is the same byte for byte [measured]. A failed build leaves only
+`<out>.partial`; `--replace` renames first and then deletes the old one.
 
-## 2. Manifest 解压（DCM + PA30）
+## 2. Decompressing the manifests (DCM + PA30)
 
-- 875 个 `.manifest` 全部是 `DCM\x01` + PA30。基准是 `servicing\wcp.dll` 的资源（类型 614，名称 1），9066 字节 XML。
-- 解码器是自己写的（`src/pa30/`），只支持 RAW 类型，可执行文件的变换会明确拒绝。格式要点：
-  - 头：`PA30`、FILETIME，然后是位流（低位在前，开头 3 位是填充位数）：类型集、类型、标志、目标大小、哈希算法、哈希、预处理缓冲、补丁缓冲。
-  - 整数：一元编码的半字节个数 + 半字节。
-  - 补丁：rift 表、分块 Huffman 码长（主表 600、长度表 256、对齐表 16）、LZX 式匹配。窗口以基准开头，目标接在后面。
-  - Huffman 与 DEFLATE 相反：数值最小的码最长。
-- **PA30 头里没有哈希。** 875 个头的算法都是 0、哈希为空，所以不能与头部的哈希比较。替代检查更强：
-  解码结果的 SHA-256 必须出现在该包签名目录 `update.cat` 中。
-- 【实测】875/875 解码成功、长度与头部一致、是格式良好的 XML、SHA-256 在 `update.cat` 中；347/347 个 `update.mum` 也在。
-  工具每次构建都强制检查，任何一项不符即失败。没有验证 `update.cat` 自身的签名链。
+- All 875 `.manifest` files are `DCM\x01` + PA30. The base is a resource of `servicing\wcp.dll` (type 614, name 1), 9066 bytes of
+  XML.
+- The decoder is our own (`src/pa30/`). It supports only the RAW type, and explicitly refuses the transforms for executables. The
+  main points of the format:
+  - Header: `PA30`, a FILETIME, then a bit stream (low bits first, the first 3 bits are the number of padding bits): type set,
+    type, flags, target size, hash algorithm, hash, preprocessing buffer, patch buffer.
+  - Integers: the number of nibbles in unary, then the nibbles.
+  - Patch: rift table, Huffman code lengths by block (main table 600, length table 256, alignment table 16), matches in the style
+    of LZX. The window begins with the base, and the target follows it.
+  - Huffman is the reverse of DEFLATE: the numerically smallest codes are the longest.
+- **There is no hash in the PA30 headers.** In all 875 headers the algorithm is 0 and the hash is empty, so a comparison with a
+  hash in the header is impossible. The check used instead is stronger: the SHA-256 of the decoded result must appear in the
+  package's signature catalogue `update.cat`.
+- [measured] 875/875 decode successfully, have the length given in the header, are well-formed XML, and have their SHA-256 in
+  `update.cat`; so do 347/347 `update.mum`. The tool enforces the check in every build, and any mismatch is a failure. The
+  signature chain of `update.cat` itself has not been verified.
 
-不需要回退到运行 `msdelta.dll`。
+There is no need to fall back to running `msdelta.dll`.
 
-## 3. 文件落位
+## 3. Placing the files
 
-- `update.mum` 与 manifest 对 9335 个文件的目标和 SHA-256 完全一致【实测】。连接键是 cab 内路径：manifest 的 `name` 是组件目录内的源路径，目标 = `destinationPath` + `name` 的最后一段。
-- 宏：
+- `update.mum` and the manifests agree completely on the target and the SHA-256 of 9335 files [measured]. The key that joins them
+  is the path inside the cab: `name` in the manifest is the source path inside the component's directory, and target =
+  `destinationPath` + the last part of `name`.
+- Macros:
 
-| 宏 `$(runtime.…)` | 位置 |
+| Macro `$(runtime.…)` | Location |
 |---|---|
 | bootdrive | `C:\` |
-| systemroot、windows | `\Windows` |
-| system32、drivers、wbem | `\Windows\System32`、`…\drivers`、`…\wbem` |
-| system、fonts、inf | `\Windows\System`、`\Windows\Fonts`、`\Windows\INF` |
-| programdata、startmenu | `\ProgramData`、`\ProgramData\Microsoft\Windows\Start Menu` |
+| systemroot, windows | `\Windows` |
+| system32, drivers, wbem | `\Windows\System32`, `…\drivers`, `…\wbem` |
+| system, fonts, inf | `\Windows\System`, `\Windows\Fonts`, `\Windows\INF` |
+| programdata, startmenu | `\ProgramData`, `\ProgramData\Microsoft\Windows\Start Menu` |
 
-- 分区：MainOS → `C:\`；Data → `C:\Data`；EFIESP → `C:\EFIESP`（只留引导配置 BCD，不装任何引导程序）；UpdateOS 是另一套系统，不落位。
-- **ARM32 包（`arm64.arm`，`*.guest`）的 `System32` → `SysArm32`，包括数据文件。** 证据：
-  - 【代码】wcp.dll、CbsCore.dll 对该架构使用 `\SystemRoot\SysArm32\`、`SysArm32\drivers\`。
-  - 【代码】ARM64 的 `AppPreInstaller.exe` 直接写着 `%systemdrive%\Windows\SysARM32\Provisioning\Microsoft\`，与 41 个 `MPAP_*` 文件的落位吻合。
-  - 【实测】与 ARM64 包自带的 1485 个 `SysArm32` 文件没有任何重名。
-  - 【实测】导入检查：ARM64 按 System32、ARM32 按 SysArm32 解析，经 apisetschema 展开，共核对 433 306 个导入函数，
-    只有 1 个 ARM32 函数缺失（`msvcrt!??1type_info`，coreclr 等 4 个文件引用）。
-- 【实测】选入的包之间没有同名冲突。包里的目录大小写不统一（`DATA\USERS`、`Data\Users`），工具统一为一种写法：
-  全部 manifest 的 2299 个目录里有 316 个不止一种写法。【实测】装到虚拟机（区分大小写）后，9856 个路径中没有只差大小写的。
-  每次构建结束时，工具逐个比较盘上的实际名称与应有的写法，不一致即失败，因为 macOS 会掩盖这类错误。
-- `System32\win32kbase.sys` 两个配置都保留，core 里的其它 win32k 文件仍丢弃：PocketNT 把它映射到用户态，用其中的 DirectComposition 部分给 dwm 生成批次。
-  内核按固定地址调用它，所以 `verify` 要求文件存在且 PE 时间戳是 `0xE71B774D`；缺文件、时间戳不同都会失败【实测】。
-- 外壳用 `res://模块!资源` 取别的模块里的界面资源，丢错模块要到运行时才看得出来。`verify` 扫描盘上所有 PE 文件里的这种引用：
-  模块不在盘上、包里却有，就失败，除非配置里有 `[[absent]]` 规则写明理由（现在一条也不需要）。【实测】core 引用 212 个模块，
-  20 个在任何包里都没有（如 `ut_phoneshellui`、`ieframe.dll`），其余都在；拿掉 `HWRPanel.dll` 的副本按预期失败，并指出是 `ShellChrome.dll` 引用的。
-- core 因此保留 `HWRPanel.dll`（`ShellChrome.dll` 要它的 `WritingPanel.uix`）和 `HWRFramework.dll`（前者创建的两个 COM 类在其中）；识别器仍丢弃。
-- `System32\dllhost.exe`（COM 代理进程）只在 `microsoft.mobilecore.updateos` 包里，由配置中的 `[[file]]` 规则单独取出；同一版本 10.0.15254.0。
-- 空目录 `EFIESP`、`DPP`、`MMOS` 是手机其它分区的挂载点，由 `[[directory]]` 规则建立。
-- 【实测】输出盘上除 hive（full 另有 582 个 `.cat`/`.mum`）外，每个文件的 SHA-256 都能在 `update.mum` 中找到，用独立脚本核对。
+- Partitions: MainOS → `C:\`; Data → `C:\Data`; EFIESP → `C:\EFIESP` (only the boot configuration BCD is kept, no boot loader is
+  installed); UpdateOS is a different system and is not placed.
+- **`System32` of the ARM32 packages (`arm64.arm`, `*.guest`) → `SysArm32`, data files included.** Evidence:
+  - [code] For this architecture wcp.dll and CbsCore.dll use `\SystemRoot\SysArm32\`, `SysArm32\drivers\`.
+  - [code] The ARM64 `AppPreInstaller.exe` has `%systemdrive%\Windows\SysARM32\Provisioning\Microsoft\` written in it, which fits
+    the placement of the 41 `MPAP_*` files.
+  - [measured] No name clashes at all with the 1485 `SysArm32` files that the ARM64 packages bring themselves.
+  - [measured] Import check: ARM64 resolved against System32 and ARM32 against SysArm32, expanded through apisetschema; 433 306
+    imported functions checked in all, and only 1 ARM32 function is missing (`msvcrt!??1type_info`, referred to by 4 files,
+    coreclr among them).
+- [measured] There are no name clashes between the selected packages. The packages are not consistent in the case of directory
+  names (`DATA\USERS`, `Data\Users`), and the tool brings them to one spelling: of the 2299 directories in all manifests, 316 have
+  more than one spelling. [measured] After installation in the virtual machine (case-sensitive), none of the 9856 paths differ
+  only in case.
+  At the end of every build the tool compares each actual name on the drive with the spelling it should have, and fails if they
+  differ, because macOS hides this kind of mistake.
+- `System32\win32kbase.sys` is kept in both profiles, while the other win32k files are still dropped from core: PocketNT maps it
+  into user mode and uses its DirectComposition part to produce batches for dwm. The kernel calls it at fixed addresses, so
+  `verify` requires that the file exists and that its PE timestamp is `0xE71B774D`; a missing file and a different timestamp both
+  fail [measured].
+- The shell uses `res://module!resource` to take interface resources from other modules, and dropping a wrong module only shows at
+  run time. `verify` scans all PE files on the drive for such references: if the module is not on the drive but is in a package,
+  it fails, unless the profile has an `[[absent]]` rule that states the reason (at present none is needed). [measured] core refers
+  to 212 modules; 20 are in no package at all (such as `ut_phoneshellui`, `ieframe.dll`), and the rest are all there. A copy
+  without `HWRPanel.dll` failed as expected, and `ShellChrome.dll` was named as the one referring to it.
+- core therefore keeps `HWRPanel.dll` (`ShellChrome.dll` wants its `WritingPanel.uix`) and `HWRFramework.dll` (which has the two
+  COM classes that the former creates); the recognisers are still dropped.
+- `System32\dllhost.exe` (the COM surrogate process) is only in the package `microsoft.mobilecore.updateos` and is taken out on
+  its own by a `[[file]]` rule in the profile; it is the same version, 10.0.15254.0.
+- The empty directories `EFIESP`, `DPP` and `MMOS` are mount points for other partitions of the phone, and are created by
+  `[[directory]]` rules.
+- [measured] Apart from the hives (and in full another 582 `.cat`/`.mum`), the SHA-256 of every file on the output drive can be
+  found in an `update.mum`; checked with an independent script.
 
-### 首次启动时的三次目录复制
+### The three directory copies at the first start
 
-`BootPrep.exe` 是 smss 按 `Session Manager\BootExecuteNoPnpSync` 运行的原生程序。【代码】若 `C:\Data\FirstBoot.Complete` 不满足跳过条件，它逐文件复制：
+`BootPrep.exe` is a native program that smss runs according to `Session Manager\BootExecuteNoPnpSync`. [code] If
+`C:\Data\FirstBoot.Complete` does not meet the condition for skipping, it copies file by file:
 
-| 源 | 目标 |
+| Source | Target |
 |---|---|
 | `C:\ProgramData` | `C:\Data\ProgramData` |
 | `C:\Users\Default` | `C:\Data\Users\Default` |
 | `C:\Windows\System32\Config\SystemProfile` | `C:\Data\Users\System` |
 
-工具在构建时已做这三次复制，所以不依赖 BootPrep；它再运行一次也只是覆盖。工具不生成 `FirstBoot.Complete`，因为 AccountProvSvc 也引用它。
+The tool already makes these three copies in the build, so nothing depends on BootPrep; if it runs once more, it only overwrites.
+The tool does not create `FirstBoot.Complete`, because AccountProvSvc refers to it too.
 
-## 4. 包的选择
+## 4. The choice of packages
 
-配置在 `crates/w10m-image/profiles/`，每条规则都有理由，`core` 继承 `full` 再追加丢弃规则。
+The profiles are in `crates/w10m-image/profiles/`. Every rule has a reason; `core` inherits from `full` and adds more rules that
+drop things.
 
-**这份包不能拼出纯零售镜像**【实测】：FM 中 Production 一侧的 `RELEASE_PRODUCTION.*` 等 6 个包不存在，只有 `RELEASE_TEST`（发布类型标记、`SBCPUpdatePolicy.dat`、Miracast 接收）。Production 一侧原本含什么无从得知。
-只有 en-US 界面资源，只有 1440x2560。
+**A pure retail image cannot be put together from this set of packages** [measured]: 6 packages on the Production side of the FM,
+`RELEASE_PRODUCTION.*` and others, do not exist; there is only `RELEASE_TEST` (the mark of the release type,
+`SBCPUpdatePolicy.dat`, the Miracast receiver). What the Production side originally contained cannot be known.
+There are interface resources for en-US only, and for 1440x2560 only.
 
-full 选入：
+full takes:
 
-| 内容 | 包 | MB |
+| Content | Packages | MB |
 |---|---|---|
-| OneCore 基础（mobilecore.prod、PRODUCTION_CORE） | 2 | 1577.8 |
+| The OneCore base (mobilecore.prod, PRODUCTION_CORE) | 2 | 1577.8 |
 | BasePackages | 213 | 431.6 |
-| 数据分区应用（16GBFeaturesOnData / OnSystem） | 23 | 614.2 |
-| 键盘 8 种语言 | 8 | 143.9 |
-| en-US 语音 | 1 | 47.9 |
+| Apps on the data partition (16GBFeaturesOnData / OnSystem) | 23 | 614.2 |
+| Keyboards for 8 languages | 8 | 143.9 |
+| en-US speech | 1 | 47.9 |
 | Continuum | 3 | 39.8 |
-| 零售演示 | 4 | 26.0 |
-| 短信、Skype | 6 | 12.6 |
-| PRERELEASE_PROTECTED（真正的 `startmenu.dll`、`ShellChrome.dll`、`oobeeng.dll`） | 19 | 11.9 |
-| MS_SELFHOST（cmd、reg、sc、tlist、kill、tracelog、netsh、telnetd、ftpd…） | 2 | 11.3 |
-| 小功能（STANDARD_FEATURE_1 含键盘用的 `FingerKB.dll`） | 4 | 8.5 |
-| PerfMon、SystemInfo | 2 | 1.0 |
-| 软件导航栏、RELEASE_TEST | 4 | 0.3 |
+| Retail demo | 4 | 26.0 |
+| SMS, Skype | 6 | 12.6 |
+| PRERELEASE_PROTECTED (the real `startmenu.dll`, `ShellChrome.dll`, `oobeeng.dll`) | 19 | 11.9 |
+| MS_SELFHOST (cmd, reg, sc, tlist, kill, tracelog, netsh, telnetd, ftpd...) | 2 | 11.3 |
+| Small features (STANDARD_FEATURE_1 contains `FingerKB.dll`, used by the keyboard) | 4 | 8.5 |
+| PerfMon, SystemInfo | 2 | 1.0 |
+| Software navigation bar, RELEASE_TEST | 4 | 0.3 |
 
-full 不选（54 个包）：UpdateOS、引导分区、高通测试工具与 WDTF、内核调试 / 转储 / 测试 `ci.dll`、工厂刷机、微软自测应用、FieldMedic / 反馈、selfhost 启动图和反馈磁贴、DebugMenu（它的注册清单在被排除的高通测试包里，装了也注册不上）。
+full leaves out (54 packages): UpdateOS, boot partitions, Qualcomm's test tools and WDTF, kernel debugging / dumps / the test
+`ci.dll`, factory flashing, Microsoft's self-test apps, FieldMedic / feedback, the selfhost splash screen and feedback tile,
+DebugMenu (its registration manifest is in the excluded Qualcomm test package, so it could not be registered even if it were
+installed).
 
-core 再去掉：
+core also removes:
 
-| 内容 | MB |
+| Content | MB |
 |---|---|
-| Office、MSN、Xbox、音乐、视频、3D Viewer、钱包的完整版（系统分区的占位包保留） | 593.6 |
-| 键盘：保留 en-US 和 zh-CN | 88.7 |
-| 语音模型、空间音效 | 52.6 |
-| NT 内核、win32k、驱动、INF，以及 `DriverDatabase` 等 5697 个键 | 50.2 |
+| The full versions of Office, MSN, Xbox, Music, Video, 3D Viewer and Wallet (the stub packages on the system partition are kept) | 593.6 |
+| Keyboards: en-US and zh-CN are kept | 88.7 |
+| Speech models, spatial sound | 52.6 |
+| The NT kernel, win32k, drivers, INF, and 5697 keys such as `DriverDatabase` | 50.2 |
 | Continuum | 39.8 |
-| OneDrive、反馈中心 | 26.1 |
-| 零售演示 | 26.0 |
-| 默认之外的铃声 | 24.8 |
-| OCR、手写识别器 | 20.7 |
-| 繁体中文、日文分词 | 12.7 |
-| 更新服务栈（含 x86 部分）、升级迁移 | 11.7 |
-| 测试侧和带界面的工具 | 1.2 |
-| 遥测 | 2.7 |
+| OneDrive, Feedback Hub | 26.1 |
+| Retail demo | 26.0 |
+| Ringtones other than the default ones | 24.8 |
+| OCR, handwriting recognisers | 20.7 |
+| Word breaking for Traditional Chinese and Japanese | 12.7 |
+| The servicing stack for updates (with its x86 part), upgrade migration | 11.7 |
+| Tools of the test side and tools with a user interface | 1.2 |
+| Telemetry | 2.7 |
 
-- 服务的启动方式见第 7 节。
-- 【实测】core 的丢弃没有让任何导入失效：缺失的 DLL 是 full 缺失集合的子集。没有实际启动验证，也没有检查按名称动态加载的 DLL。
-- 还能继续压的部分（未丢，有风险）：Cortana 90 MB（搜索键和提醒用）、SysArm32 582 MB（ARM32 应用必需，可以按需解压）、字体 97 MB。
+- For how services start see section 7.
+- [measured] What core drops breaks no import: the missing DLLs are a subset of those missing in full. This was not verified by
+  actually starting it, and DLLs loaded dynamically by name were not checked.
+- What could still be cut (not dropped, risky): Cortana 90 MB (used by the search key and reminders), SysArm32 582 MB (ARM32 apps
+  need it; it could be unpacked on demand), fonts 97 MB.
 
-## 5. 注册表
+## 5. The registry
 
-来源是 manifest 的 `registryKeys`，全部包共 128 870 个键元素、232 579 个值元素。
+It comes from `registryKeys` in the manifests; all packages together have 128 870 key elements and 232 579 value elements.
 
-### 合并规则
+### Rules for merging
 
-| 情况 | 处理 | 依据 |
+| Case | Treatment | Basis |
 |---|---|---|
-| 键值相同 | 保留一份（3120 次） | 【实测】 |
-| 一方 `priority="-1"`（mobilecore 的默认值） | 另一方胜出（747 次） | 【实测】除列表外，每个冲突恰有一个胜者 |
-| 同级 REG_MULTI_SZ | 合并去重（54 次，如 `AppsUnderDefApps`） | 【推断】 |
-| `operationHint="replace"` | 替换 | 【推断】按字面 |
-| 同级且数据不同 | 报告冲突 | 【实测】0 次 |
+| Same key and value | One is kept (3120 times) | [measured] |
+| One side has `priority="-1"` (the defaults of mobilecore) | The other side wins (747 times) | [measured] apart from lists, every conflict has exactly one winner |
+| REG_MULTI_SZ of the same priority | Merged, duplicates removed (54 times, e.g. `AppsUnderDefApps`) | [inferred] |
+| `operationHint="replace"` | Replace | [inferred] taken literally |
+| Same priority, different data | Reported as a conflict | [measured] 0 times |
 
-编码细节：QWORD 的 16 位十六进制是内存字节序；类型可以是 8 位十六进制数；空字符串写成一个 UTF-16 NUL。
+Details of the encoding: the 16 hexadecimal digits of a QWORD are in the byte order of memory; the type can be a hexadecimal
+number of 8 digits; an empty string is written as one UTF-16 NUL.
 
-### ARM32 重定向（WowAA32Node）
+### ARM32 redirection (WowAA32Node)
 
-【代码】规则表来自 wcp.dll（0x18031dbb8），完整抄录在 `src/wow.rs`：
+[code] The table of rules comes from wcp.dll (0x18031dbb8) and is copied in full in `src/wow.rs`:
 
-- `HKLM\SOFTWARE\X` → `HKLM\SOFTWARE\WowAA32Node\X`，共享子树除外（如 `Policies`、`Microsoft\SecurityManager`、`Microsoft\Input`、`Microsoft\Shell`）。
-- `Classes` 共享，但 `CLSID`、`Interface`、`DirectShow`、`Media Type`、`MediaFoundation` → `Classes\WowAA32Node\…`，另有 4 个 CLSID 例外。
-- `SYSTEM` 不重定向。
+- `HKLM\SOFTWARE\X` → `HKLM\SOFTWARE\WowAA32Node\X`, except for the shared subtrees (such as `Policies`,
+  `Microsoft\SecurityManager`, `Microsoft\Input`, `Microsoft\Shell`).
+- `Classes` is shared, but `CLSID`, `Interface`, `DirectShow`, `Media Type`, `MediaFoundation` → `Classes\WowAA32Node\…`, with 4
+  CLSIDs as further exceptions.
+- `SYSTEM` is not redirected.
 
-运行时的 32 位进程用的是同一套规则，分在两处【代码】：`wow64.dll` 里有一棵树（0x6790），32 位程序打开键时由它改写路径；另有 73 个由 `smss.exe` 在开机时建立的注册表链接，把两边都要看到的键接回共享的那一份。
+At run time 32-bit processes use the same set of rules, in two places [code]: `wow64.dll` has a tree (0x6790), by which it
+rewrites the path when a 32-bit program opens a key; and there are 73 registry links, created by `smss.exe` at boot, which connect
+the keys that both sides must see back to the shared copy.
 
-### 安全描述符
+### Security descriptors
 
-- 键：SDDL 转成二进制，并按 CI/IO/NP、CREATOR OWNER、通用权限规则向下继承，写入 `sk` 单元。PocketNT 目前忽略它们，但 AppX 部署会检查（见 06-provisioning.md）。
-- `opaqueObject`（服务 `Security`、AppID 权限、WMI、WNF）：基础描述符加各包追加的 ACE。只有追加部分的，从 `flags` 选出的默认所有者、DACL 和标签开始。
-  默认值的三张表和规则取自微软制作镜像时用的 `UpdateAPI.dll`（ResourceAccessControl）【静态】，见 `merge.rs` 的 `compose`；core 中有 271 个对象用到这些默认值。
-- hive 根的描述符取桌面系统的常见值【推断】。
+- Keys: the SDDL is converted to binary, inherited downwards by the rules for CI/IO/NP, CREATOR OWNER and generic rights, and
+  written into `sk` cells. PocketNT ignores them at present, but AppX deployment checks them (see 06-provisioning.md).
+- `opaqueObject` (the `Security` of services, AppID permissions, WMI, WNF): a base descriptor plus the ACEs that packages append.
+  Where there are only appended parts, it starts from the default owner, DACL and label selected by `flags`.
+  The three tables of defaults and the rules come from `UpdateAPI.dll` (ResourceAccessControl), which Microsoft used when making
+  images [static]; see `compose` in `merge.rs`. In core 271 objects use these defaults.
+- The descriptors of the hive roots are the usual values of desktop systems [inferred].
 
-### hive 与 PocketNT
+### The hives and PocketNT
 
-- 写出 `SYSTEM SOFTWARE SAM SECURITY DEFAULT DRIVERS`，以及 `NTUSER.DAT`（来自 HKCU）到 `Users\Default`、`Data\Users\Default`、`Data\Users\DefApps`、`Users\user`（PocketNT 现在读最后一个）。
-- 格式 regf 1.5，用 `lh`/`ri` 列表和 `db` 大数据。
-- 【实测】把 PocketNT `registry.cpp` 中的 hive 读取代码原样编译到宿主机，读 full 的 7 个 hive 和 core 的 4 个，结果与工具的 `dump` 逐行相同（SOFTWARE 285 586 行）。
-  单元测试另用第三方库 `nt-hive` 读取。
-- `CurrentControlSet` 不写入，由内核按 `Select\Current` 建立链接。
-- HKLM\BCD 是另一个文件：`EFIESP\efi\Microsoft\Boot\BCD`，112 个键，来自 `Microsoft.EFIESP.Production` 和 `Microsoft.MS_BOOTSEQUENCE_RETAIL.EFIESP`；
-  StorageSvc 经 `bcd.dll` 按路径装载它。内容与手工做的那份逐行相同【实测】。
+- Written are `SYSTEM SOFTWARE SAM SECURITY DEFAULT DRIVERS`, and `NTUSER.DAT` (from HKCU) to `Users\Default`,
+  `Data\Users\Default`, `Data\Users\DefApps`, `Users\user` (PocketNT now reads the last one).
+- The format is regf 1.5, with `lh`/`ri` lists and `db` big data.
+- [measured] The code that reads hives in PocketNT's `registry.cpp` was compiled unchanged for the host and read the 7 hives of
+  full and 4 of core; the result is the same line for line as the tool's `dump` (285 586 lines for SOFTWARE). The unit tests also
+  read them with the third-party library `nt-hive`.
+- `CurrentControlSet` is not written; the kernel creates the link according to `Select\Current`.
+- HKLM\BCD is another file: `EFIESP\efi\Microsoft\Boot\BCD`, 112 keys, from `Microsoft.EFIESP.Production` and
+  `Microsoft.MS_BOOTSEQUENCE_RETAIL.EFIESP`; StorageSvc loads it by path through `bcd.dll`. Its content is the same line for line
+  as the one made by hand [measured].
 
-### 与 `make_rootfs.py`（Windows 11）相比
+### Compared with `make_rootfs.py` (Windows 11)
 
-| 项目 | Windows 11 | 这里 |
+| Item | Windows 11 | Here |
 |---|---|---|
-| hive | 从镜像复制 | 从 manifest 生成 |
-| `Select`、`Setup`、`ComputerName`、`Session Manager`、环境变量 | 镜像自带 | 包里都有，工具不需要补值 |
-| 目录 | 建用户目录、`Temp`、`LogFiles`、`winevt\Logs`、`AppRepository` | 同样，但按 ProfileList 建在 `C:\Data` 下 |
-| pntd3d | 复制进去 | 同样，用 `[[ours]]`（第 1 节） |
-| comctl32 v6、pntaudio、pntshell、字体替换 | 复制进去 | 没做，由内核 / 外壳部分决定 |
-| 账户 | lsass 首次运行时建立 | 已在镜像里，见第 6 节 |
+| Hives | Copied from the image | Generated from the manifests |
+| `Select`, `Setup`, `ComputerName`, `Session Manager`, environment variables | Come with the image | All in the packages; the tool does not have to add values |
+| Directories | Creates user directories, `Temp`, `LogFiles`, `winevt\Logs`, `AppRepository` | The same, but under `C:\Data` as ProfileList says |
+| pntd3d | Copied in | The same, with `[[ours]]` (section 1) |
+| comctl32 v6, pntaudio, pntshell, font substitution | Copied in | Not done, for the kernel / shell part to decide |
+| Accounts | Created when lsass runs for the first time | Already in the image, see section 6 |
 
-PocketNT 启动时会改写计算机名、ProfileList（改成 `C:\Users\user`）和服务启动类型，适配 15254 时需要重新审视。
+When PocketNT starts it rewrites the computer name, ProfileList (to `C:\Users\user`) and the start types of services; this has to
+be looked at again when adapting it to 15254.
 
-## 6. 账户（SAM 与 SECURITY）
+## 6. Accounts (SAM and SECURITY)
 
-### 真机的镜像怎样得到账户
+### How the image of a real phone gets its accounts
 
-- 【代码】wcp.dll 的组件安装器（`GroupTrusteeInstaller`，grouptrustee.cpp）装载 `offlinelsa.dll` 和 `offlinesam.dll`。条件是 `System32\AccountProvSvc.dll` 存在。
-- 数据来源是 manifest 的 `<groupTrustee>`，只有两个包有：Microsoft.MainOS.Production（10 个账户、176 个组）和 Microsoft.Comms.guest。
-  注册表里的 `offlineProvisioned` 与 SecurityManager 不参与建账户，由更新程序读取。
-- `Control\Lsa\OfflineLSA\DBOptions` 给出机器 SID `S-1-5-21-2702878673-795188819-444038987` 和 `CreateEmptyAuditPolicy`；`OfflineSAM\DBOptions` 是空的。
+- [code] The component installer in wcp.dll (`GroupTrusteeInstaller`, grouptrustee.cpp) loads `offlinelsa.dll` and
+  `offlinesam.dll`. The condition is that `System32\AccountProvSvc.dll` exists.
+- The data comes from `<groupTrustee>` in the manifests, which only two packages have: Microsoft.MainOS.Production (10 accounts,
+  176 groups) and Microsoft.Comms.guest. `offlineProvisioned` in the registry and SecurityManager take no part in creating
+  accounts; the updater reads them.
+- `Control\Lsa\OfflineLSA\DBOptions` gives the machine SID `S-1-5-21-2702878673-795188819-444038987` and `CreateEmptyAuditPolicy`;
+  `OfflineSAM\DBOptions` is empty.
 
-RID 按建立的顺序分配，从 1000 起：
+RIDs are assigned in the order of creation, from 1000:
 
-| RID | 名称 | 依据 |
+| RID | Name | Basis |
 |---|---|---|
-| 1000–1028 | `ReservedGroup1`…`29` | 【代码】建到 RID ≥ 0x404 为止 |
-| 1029 | `ServiceUserGroup` | 【代码】【实测】 |
-| 1030 | `DefAppsCapabilitiesGroup` | 同上 |
-| 1031–2780 | `CapabilityGroup1`…`1750`，**RID = 1030 + N** | 同上 |
-| **2781** | **`DefApps`** | 同上，以前只是推断 |
-| 2782–2790 | PRINTSVC、VSSTDCOLSVC、WPAUDIO、WPCOMMSSERVICES、WPCRITICAL、WPNETWORK、WPNETWORKDRM、WPNETWORKPII、WPNONETWORK | 按名称排序【代码】；“先账户后组”的次序是【推断】，但没有任何 ACL 使用这些 RID |
+| 1000-1028 | `ReservedGroup1`...`29` | [code] created until RID ≥ 0x404 |
+| 1029 | `ServiceUserGroup` | [code] [measured] |
+| 1030 | `DefAppsCapabilitiesGroup` | as above |
+| 1031-2780 | `CapabilityGroup1`...`1750`, **RID = 1030 + N** | as above |
+| **2781** | **`DefApps`** | as above; before, this was only inferred |
+| 2782-2790 | PRINTSVC, VSSTDCOLSVC, WPAUDIO, WPCOMMSSERVICES, WPCRITICAL, WPNETWORK, WPNETWORKDRM, WPNETWORKPII, WPNONETWORK | sorted by name [code]; the order "accounts first, then groups" is [inferred], but no ACL uses these RIDs |
 
-与 ACL 核对【实测】：镜像的注册表值、键描述符和 `security.tsv` 共提到 384 个不同的 RID（core 44 838 次），全部在 SAM 中。`verify` 每次都检查，有一个找不到就失败。
-另一个独立的证据：注册表中能力的 `ServiceCapabilitySID` + `BoundServiceGroups` 与 manifest 的组成员按 RID = 1030 + N 对照，146 个完全一致，27 个是其子集，没有矛盾。
+Checked against the ACLs [measured]: the registry values, key descriptors and `security.tsv` of the image mention 384 different
+RIDs (44 838 times in core), and all of them are in the SAM. `verify` checks this every time, and fails if one cannot be found.
+Another, independent piece of evidence: comparing `ServiceCapabilitySID` + `BoundServiceGroups` of the capabilities in the
+registry with the group members in the manifests by RID = 1030 + N, 146 agree completely, 27 are subsets, and there is no
+contradiction.
 
-### 工具的做法
+### What the tool does
 
-SAM 的内容由微软的 DLL 生成，不是手写：
+The content of the SAM is produced by Microsoft's DLLs, not written by hand:
 
-1. `guest/provision.c`（ARM64 Windows 程序）照抄 wcp.dll 的调用次序，调用 offlinesam / offlinelsa 的 `…External` 函数。普通版本要 `NtLoadKey`，PocketNT 没有。
-   它们写到单独的 `\Registry\Machine\Provision` 下，运行中系统自己的 lsass 不会混进来。
-2. `guest/provision.sh <设备目录>` 完成编译、运行、取回，约 3 秒，结果存为 `accounts.tsv`（1.6 MB 文本）。
-3. 构建时导入。`accounts.tsv` 开头记录输入的 SHA-256：账户清单、provision.c、三个 DLL、`Lsa` / `ProductOptions` / `UILanguages` 三个键。
-   有一项不同，构建就失败并指出是哪一项。用 `--without-accounts` 可以构建没有账户的盘。
+1. `guest/provision.c` (an ARM64 Windows program) copies the order of calls in wcp.dll and calls the `…External` functions of
+   offlinesam / offlinelsa. The ordinary versions need `NtLoadKey`, which PocketNT does not have.
+   They write to a separate place, `\Registry\Machine\Provision`, so that the running system's own lsass does not get mixed in.
+2. `guest/provision.sh <device directory>` compiles, runs and fetches the result, in about 3 seconds; it is stored as
+   `accounts.tsv` (1.6 MB of text).
+3. The build imports it. `accounts.tsv` begins with the SHA-256 of the inputs: the list of accounts, provision.c, three DLLs, the
+   three keys `Lsa` / `ProductOptions` / `UILanguages`.
+   If one of them differs, the build fails and says which one. `--without-accounts` builds a drive without accounts.
 
-- 重复运行（比较了三对结果）只在域的时间戳、RXACT 的 2 个无意义字节和随机密钥（引导密钥及用它加密的 `PolEKList`）上不同【实测】。所以要缓存，不能每次重做。
-- 引导密钥在 `Control\Lsa\{JD,Skew1,GBG,Data}` 的类名里，另外还需要 `Lsa\SecureBoot`=1；少了它 lsass 解不开数据库，不装载任何安全包【实测】。
-- `SECURITY\SAM` 是指向 `SAM\SAM` 的链接。NT 内核在启动时建立它，这里写在 hive 中，PocketNT 能跟随。
+- Repeated runs (three pairs of results compared) differ only in the timestamps of the domains, 2 meaningless bytes of RXACT, and
+  the random keys (the boot key and `PolEKList`, which is encrypted with it) [measured]. So the result has to be cached and must
+  not be made anew each time.
+- The boot key is in the class names of `Control\Lsa\{JD,Skew1,GBG,Data}`, and `Lsa\SecureBoot`=1 is needed as well; without it
+  lsass cannot decrypt the database and loads no security package [measured].
+- `SECURITY\SAM` is a link to `SAM\SAM`. The NT kernel creates it at startup; here it is written in the hive, and PocketNT can
+  follow it.
 
-### 在 PocketNT 上的结果
+### The result on PocketNT
 
-`guest/check.sh <设备目录>` 在新装的盘上检查，全部【实测】：
+`guest/check.sh <device directory>` checks on a freshly installed drive; all of this is [measured]:
 
-- `LookupAccountName` 找到全部 1794 个名称（13 个用户、1781 个组），RID 与 `accounts.tsv` 逐行相同。
-- `ObjectName` 为 `.\DefApps` 的服务以 `…-2781` 运行，令牌中的 57 个组与 SAM 完全相同。手工比较过的 WPNETWORK（102）、WPCRITICAL（41）、WPNONETWORK（87）的组也一致。
-  条件一：账户要有 `SeServiceLogonRight`。镜像里没有，因为真机上是 AccountProvSvc 首次启动时授予的；check.sh 自己授予。
-  条件二：服务要在运行时创建。hive 中已有的服务，其 `ObjectName` 目前被内核改成 LocalSystem。
-- `AccountProvSvc` 越过了 80070534。对照：同一内核、没有账户的盘停在 80070534；有账户的盘继续登录 LocalService，停在内核拒绝的 `NtLoadKey`（80070005）。
-  当前内核上它更早就停在 80070FA0（空的设备接口列表）；上面两次对照用的是改了一条指令的 AccountProvSvc.dll 副本，跳过这一步；副本只放在测试盘里，镜像里的文件不改。
-- 再预先建好各账户的 `HKU\<SID>` 键，AccountProvSvc 会自己给 DefApps 授予服务登录权、为它的 16 个服务写入 `_SC_*` 密码，之后 `.\DefApps` 服务不经 check.sh 授权也能启动；它停在装载 DefApps 配置文件的 `NtLoadKeyEx`。
-- 新盘首次启动到服务可用由约 1.0 秒降到 0.3 秒：lsass 不必先运行一遍来建数据库。
+- `LookupAccountName` finds all 1794 names (13 users, 1781 groups), with RIDs the same line for line as in `accounts.tsv`.
+- A service whose `ObjectName` is `.\DefApps` runs as `…-2781`, and the 57 groups in its token are exactly those in the SAM. The
+  groups of WPNETWORK (102), WPCRITICAL (41) and WPNONETWORK (87), compared by hand, agree too.
+  Condition one: the account must have `SeServiceLogonRight`. It is not in the image, because on a real phone AccountProvSvc
+  grants it at the first start; check.sh grants it itself.
+  Condition two: the service must be created at run time. For services already in the hive, the kernel at present changes
+  `ObjectName` to LocalSystem.
+- `AccountProvSvc` gets past 80070534. For comparison: with the same kernel, a drive without accounts stops at 80070534; a drive
+  with accounts goes on to log on LocalService, and stops at `NtLoadKey`, which the kernel refuses (80070005).
+  On the present kernel it stops even earlier, at 80070FA0 (an empty list of device interfaces); the two comparisons above used a
+  copy of AccountProvSvc.dll with one instruction changed, which skips this step. The copy is only on the test drive; the file in
+  the image is not changed.
+- If the key `HKU\<SID>` of each account is also created beforehand, AccountProvSvc itself grants DefApps the right to log on as a
+  service and writes the `_SC_*` passwords for its 16 services, after which `.\DefApps` services can start without check.sh
+  granting anything; it stops at `NtLoadKeyEx`, which loads the DefApps profile.
+- The time from the first start of a new drive until the services are available fell from about 1.0 seconds to 0.3 seconds: lsass
+  no longer has to run once first to create the database.
 
-## 7. 服务的启动方式
+## 7. How services start
 
-配置中的 `[[service]]`（推迟到 `demand` 或 `disabled`，每条带理由）、`[[dependency]]`（从所有 `DependOnService` 中去掉）、`[[trigger]]`（`TriggerInfo` 只留下列出的类型；`except` 里的服务全部保留，没有可失去的触发器的名字会使构建失败）和 `[[drop]] keys`。规则只会推迟启动，不会提前；没有匹配到任何服务的规则会使构建失败。
-`report.json` 的 `services` 列出每条规则改了哪些服务、原值是多少。
+The profile has `[[service]]` (postponed to `demand` or `disabled`, each with a reason), `[[dependency]]` (removed from every
+`DependOnService`), `[[trigger]]` (`TriggerInfo` keeps only the types listed; the services in `except` keep all of theirs, and a
+name there that has no trigger to lose makes the build fail) and `[[drop]] keys`. Rules only ever delay a start, they never bring
+one forward; a rule that matches no service makes the build fail.
+`services` in `report.json` lists which services each rule changed, and what the original values were.
 
-`[[group]]`（2026-12-27）把服务从 svchost.exe 的一组移到另一组，也就是另一个进程：改 `ImagePath` 里 `-k` 后面的组名和 `Windows NT\CurrentVersion\Svchost` 下的两个名单。
-下列情况构建失败：账户（`ObjectName`）不同；只有一边是受限的 SID（`ServiceSidType` 3）；服务不是共享进程的类型（`Type` 不是 0x20）；
-有服务没有特权清单（等于账户的全部特权）；进程因此多得到的特权与规则里写的 `gains` 不完全相同。`report.json` 的 `svchost` 列出结果。
-**它不检查 `esent.dll`**：两个有数据库的服务放在一起会悄悄丢数据，加规则前要自己查。合并了哪些、为什么，见 `06-provisioning.md` 7.4。
-`from` 和 `into` 写同一组时，是把我们自己的服务（它的 `ImagePath` 已经写着这一组）加进 svchost.exe 读的名单。这样的服务也必须有 `RequiredPrivileges`，否则整个进程得到账户的全部特权，构建会停下。
+`[[group]]` (2026-12-27) moves a service from one group of svchost.exe to another, that is, to another process: it changes the
+group name after `-k` in `ImagePath`, and the two lists under `Windows NT\CurrentVersion\Svchost`.
+The build fails in these cases: the accounts (`ObjectName`) differ; only one side has a restricted SID (`ServiceSidType` 3); the
+service is not of the type that shares a process (`Type` is not 0x20);
+a service has no list of privileges (which amounts to all the privileges of the account); the privileges that the process gains by
+it are not exactly the `gains` written in the rule. `svchost` in `report.json` lists the result.
+**It does not check `esent.dll`**: two services with databases, put together, silently lose data; check this yourself before
+adding a rule. For what was merged and why, see `06-provisioning.md` 7.4.
+When `from` and `into` name the same group, this adds a service of our own (whose `ImagePath` already names that group) to the
+list that svchost.exe reads. Such a service must have `RequiredPrivileges` too; otherwise the whole process gets all the
+privileges of the account, and the build stops.
 
-取值来自 `02-kernel.md` 第 5 节（在 VM 里逐项试过）：
+The values come from `02-kernel.md`, section 5 (tried one by one in the virtual machine):
 
-| 内容 | 数量 |
+| Content | Number |
 |---|---|
-| 自动启动 | 24：RpcSs、RpcEptMapper、DcomLaunch、Power、Dnscache、nsi、SystemEventsBroker、AccountProvSvc、ProfSvc、UserManager、StorageSvc、LaunchAppSvc、BrokerInfrastructure、CoreMessagingRegistrar、TaskSchedulerSvc、pacmanservice、execmanservice、InputService、CryptSvc、FontCache、BFE、MpsSvc、PhoneSvc、powernotif（内核回答电池的询问，状态栏需要它） |
-| 驱动改为按需 | 55 |
-| 其它服务改为按需 | Schedule、SamSs、音频 3 个、Dhcp、NlaSvc、DusmSvc、JITCache、CDPSvc、WLID2MSA |
-| 禁用 | 电话与无线（不含 PhoneSvc）、蓝牙、遥测与崩溃上报、selfhost 调试、系统更新、文件共享与 IPsec、Hyper-V 客户机服务；MediaDataSvc（ARM32，就绪后删掉该规则）、NetSetupSvc、WSearch。共 51 个（`report.json`） |
-| 不再禁用 | BFE、MpsSvc：登记 AppX 包时部署引擎要写防火墙规则（规则不作用于套接字，见 `06-provisioning.md` 第 8 节）。PhoneSvc：oobe 的许可页无限等待只有它发布的状态（同上，7.1） |
-| 去掉的依赖（nsiproxy、Afd、Tdx、Tcpip） | 17 处：都是由 PocketNT 代替的驱动。nsi 和 BFE 是真正的服务，对它们的依赖保留原样 |
-| `TriggerInfo` | 只留下类型 6（RPC 接口，76 个触发器）；去掉 93 个触发器，分属 54 个服务（类型 7 即 WNF 68 个，还没有试过） |
+| Started automatically | 24: RpcSs, RpcEptMapper, DcomLaunch, Power, Dnscache, nsi, SystemEventsBroker, AccountProvSvc, ProfSvc, UserManager, StorageSvc, LaunchAppSvc, BrokerInfrastructure, CoreMessagingRegistrar, TaskSchedulerSvc, pacmanservice, execmanservice, InputService, CryptSvc, FontCache, BFE, MpsSvc, PhoneSvc, powernotif (the kernel answers its question about the battery; the status bar needs it) |
+| Drivers changed to on demand | 55 |
+| Other services changed to on demand | Schedule, SamSs, 3 for audio, Dhcp, NlaSvc, DusmSvc, JITCache, CDPSvc, WLID2MSA |
+| Disabled | Telephony and radio (without PhoneSvc), Bluetooth, telemetry and crash reports, selfhost debugging, system updates, file sharing and IPsec, Hyper-V guest services; MediaDataSvc (ARM32; delete this rule once it is ready), NetSetupSvc, WSearch. 51 in all (`report.json`) |
+| No longer disabled | BFE, MpsSvc: the deployment engine writes firewall rules when it registers an AppX package (the rules have no effect on sockets, see `06-provisioning.md`, section 8). PhoneSvc: the licence page of oobe waits forever for a state that only this service publishes (same note, 7.1) |
+| Dependencies removed (nsiproxy, Afd, Tdx, Tcpip) | 17 places: all are drivers that PocketNT replaces. nsi and BFE are real services, and dependencies on them are left as they are |
+| `TriggerInfo` | Only type 6 is kept (RPC interface, 76 triggers); 93 triggers are removed, belonging to 54 services (68 of them are type 7, that is WNF, not tried yet) |
 
-- **不要禁用 `dmwappushservice`**：PhoneProvisioner 会一直等下去，而服务表看不出问题。改动后要看 `kernel/scripts/vm.sh boot` 输出的三个门状态。
-- 【实测】新的 core 从全新的盘启动 3 次、已启动过的盘启动 7 次：没有自动服务缺席，`WNF_DEVM_PROVISIONING_COMPLETE` 都由系统发布，Linux 进程 20～22 个。
-  第一次启动运行的服务较多，因为在注册应用：现在的 core 第一次 32 个（Linux 进程最多 27 个），之后 25～28 个（最多 21 个），差别都是按需启动的服务。
-  两次启动中三个门状态都由系统发布；`WNF_UMGR_SIHOST_READY` 的值是会话号，显示 0 是正常的。
-- 去掉的程序：`WinsockSec.exe`、`C:\test\netlogctl.exe` 和两个 `DuMigrationProvisioner`，前两个连同它们的计划（`WPTaskScheduler` 下的两个 GUID）。
-  它们是测试和升级工具，每次启动都会运行。（以前写的理由“需要镜像里没有的 `conhost.exe`”不对：手机的控制台在 csrss 里，见 [02-kernel.md](02-kernel.md) 第 20 节。）查过全部 manifest 和整个盘：没有别的程序启动前两个；后两个由 `DataMigrationManager.exe` 启动，
-  `PhoneProvisioner.exe` 里也有它们的路径，用途没有逐条分析，去掉后它的结果没有变化【实测】。留下的引用只有事件提供程序的消息文件名和 SecurityManager 的登记。
-- 手机镜像里没有 LSM 和 DeviceInstall 服务，内核里对它们的特殊处理在这里不起作用。
+- **Do not disable `dmwappushservice`**: PhoneProvisioner would wait for it forever, and the table of services shows nothing
+  wrong. After a change, look at the three gate states in the output of `kernel/scripts/vm.sh boot`.
+- [measured] The new core was started 3 times from a brand new drive and 7 times from a drive that had been started before: no
+  automatic service was missing, `WNF_DEVM_PROVISIONING_COMPLETE` was published by the system every time, and there were 20 to 22
+  Linux processes.
+  More services run at the first start, because apps are being registered: the present core has 32 the first time (at most 27
+  Linux processes) and 25 to 28 afterwards (at most 21); the difference is all services started on demand.
+  In both starts all three gate states were published by the system; the value of `WNF_UMGR_SIHOST_READY` is the session number,
+  so a 0 is normal.
+- Programs removed: `WinsockSec.exe`, `C:\test\netlogctl.exe` and two `DuMigrationProvisioner`, the first two together with their
+  schedules (two GUIDs under `WPTaskScheduler`).
+  They are tools for testing and upgrading, and would run at every start. (The reason given earlier, "needs `conhost.exe`, which
+  is not in the image", is wrong: the phone's console is in csrss, see [02-kernel.md](02-kernel.md), section 20.) All manifests
+  and the whole drive were searched: no other program starts the first two; the last two are started by
+  `DataMigrationManager.exe`, and `PhoneProvisioner.exe` has their paths in it too. What it uses them for was not analysed one by
+  one; with them removed its result did not change [measured]. The only references left are the names of message files of event
+  providers and the entries in SecurityManager.
+- The phone's image has no LSM or DeviceInstall service; the special treatment of them in the kernel has no effect here.
 
-## 8. 给内核和外壳的事实
+## 8. Facts for the kernel and the shell
 
-- **路径**：用户目录 `C:\Data\Users`；`%ProgramData%` = `C:\Data\ProgramData`；`TEMP` = `C:\Data\SystemData\Temp`；LocalService / NetworkService 在 `C:\Data\SharedData\ServiceProfiles`。
-- **机器 SID 是写死的**：`S-1-5-21-2702878673-795188819-444038987`，账户和 RID 见第 6 节。
-- **`Winlogon\Shell` = `coreshellhost.exe`，这个文件不在任何包里**；`MPAP_zStartApp_001` 指向的 `microsoft.windows.zstartapp` 清单也没有。真正的 Start 是 ARM64 的 `Programs\Start\starthost.exe` + `startmenu.dll`（见 `03-shell.md`）。
-- **`kernel32.dll`、`advapi32.dll`、`shell32.dll` 等不在 System32**，只在 `System32\forwarders`（17 个，微软的包里仅 ARM64；ARM32 的由我们补上，见第 1 节）。30 个 KnownDLLs 中有 10 个在 System32 没有文件，建立 `\KnownDlls` 时要允许缺失。
-- `Wow64\arm` 的默认值是 `wowarmhw.dll`（确认了 `04-arm32.md` 中的推断）。
-- `MediaDataSvc` 是 ARM32 服务：`WOW64=1`，DLL 只在 SysArm32，目前禁用（第 7 节）。
-- `HKLM\DRIVERS` 是单独的 hive，PocketNT 没有挂载；用户态是否需要未知。
+- **Paths**: the user directories are in `C:\Data\Users`; `%ProgramData%` = `C:\Data\ProgramData`; `TEMP` =
+  `C:\Data\SystemData\Temp`; LocalService / NetworkService are in `C:\Data\SharedData\ServiceProfiles`.
+- **The machine SID is fixed**: `S-1-5-21-2702878673-795188819-444038987`; for accounts and RIDs see section 6.
+- **`Winlogon\Shell` = `coreshellhost.exe`, and this file is in no package**; nor is the manifest of
+  `microsoft.windows.zstartapp`, which `MPAP_zStartApp_001` points to. The real Start is the ARM64
+  `Programs\Start\starthost.exe` + `startmenu.dll` (see `03-shell.md`).
+- **`kernel32.dll`, `advapi32.dll`, `shell32.dll` and others are not in System32**, only in `System32\forwarders` (17; ARM64 only
+  in Microsoft's packages; we add those for ARM32, see section 1). Of the 30 KnownDLLs, 10 have no file in System32, so missing
+  ones must be allowed when `\KnownDlls` is created.
+- The default value of `Wow64\arm` is `wowarmhw.dll` (this confirms the inference in `04-arm32.md`).
+- `MediaDataSvc` is an ARM32 service: `WOW64=1`, its DLL is only in SysArm32; it is disabled at present (section 7).
+- `HKLM\DRIVERS` is a separate hive, which PocketNT does not mount; whether user mode needs it is unknown.
 
-## 9. 应用注册与首次启动
+## 9. App registration and the first start
 
-本节是运行之前对镜像内容的分析；实际流程和登记结果见 `06-provisioning.md`，两者不同时以那里为准。
+This section is an analysis of the image's content from before anything was run; for the actual sequence and the results of
+registration see `06-provisioning.md`, which prevails where the two differ.
 
-包里有什么（full）：
+What the packages contain (full):
 
-| 内容 | 位置 | 数量 |
+| Content | Location | Number |
 |---|---|---|
-| 预装应用包 | `Programs\CommonFiles\Xaps` | 45 |
-| 完整版应用包 | `Data\SharedData\Provisioning\tempXaps` | 17 |
-| 系统应用（已展开，带 AppxManifest.xml） | `Windows\SystemApps` 13、`Windows\DockingController` 1 | 14 |
-| `mxipcold_*.provxml` | `Programs\PhoneProvisioner\Microsoft` | 55（另有 OEM 2） |
-| `MPAP_*.provxml` | `SysArm32\Provisioning\Microsoft` 41、`System32\Provisioning\Microsoft` 4、`Programs\CommonFiles\Provisioning` 8 | 53 |
-| `mxipupdate*_*.provxml` | `Windows\Migrators`，只在系统升级时使用 | 123 |
+| Preinstalled app packages | `Programs\CommonFiles\Xaps` | 45 |
+| App packages of the full versions | `Data\SharedData\Provisioning\tempXaps` | 17 |
+| System apps (already unpacked, with AppxManifest.xml) | `Windows\SystemApps` 13, `Windows\DockingController` 1 | 14 |
+| `mxipcold_*.provxml` | `Programs\PhoneProvisioner\Microsoft` | 55 (and 2 OEM) |
+| `MPAP_*.provxml` | `SysArm32\Provisioning\Microsoft` 41, `System32\Provisioning\Microsoft` 4, `Programs\CommonFiles\Provisioning` 8 | 53 |
+| `mxipupdate*_*.provxml` | `Windows\Migrators`, used only in system upgrades | 123 |
 
-包里**没有**任何现成的数据库：没有 `StateRepository-*.srd`，没有 `pacman.edb`。它们都由首次启动生成。
+The packages contain **no** ready-made database at all: no `StateRepository-*.srd`, no `pacman.edb`. They are all created at the
+first start.
 
-运行之前预期的流程：
+The sequence expected before it was run:
 
-1. smss 运行 `BootPrep.exe`，复制第 3 节的三个目录。【代码】
-2. services 启动 `AccountProvSvc`：账户已在镜像里，它授予登录权、写入服务密码、建立配置文件。【代码】，前两项【实测】
-3. `PhoneProvisioner.exe` 处理 `mxipcold_*`：多数是 `AppMetadata`（指向 `System32\Manifests\*PackMan.xml`，注册 Start、设置页等旧式外壳程序），其余是框架包、`InboxPackage`、策略。之后启动 `PhoneProvisionerOEM.exe`、`MvProvisionHost.exe`，完成状态记在 `Software\Microsoft\PhoneProvisioner\ColdBootDone`。【代码】
-4. OOBE（`oobeeng.dll`）启动 `AppPreInstaller.exe`，处理 `MPAP_*`：【代码】（先框架后应用的顺序是【推断】）
-   - `InboxPackage`：给出 SystemApps 中的 `AppxManifest.xml`。
-   - `AppXPackage`：给出占位包、随包的许可证文件，以及 `AltPackagePathOnData` 指向的完整包。
-5. 部署经 `pacmanserver.dll`、`InstallerWorker.exe` 和 AppX 部署服务，写入 `pacman.edb` 与 StateRepository。【推断】由字符串和导入得出，没有跟踪。
+1. smss runs `BootPrep.exe`, which copies the three directories of section 3. [code]
+2. services starts `AccountProvSvc`: the accounts are already in the image; it grants logon rights, writes the services' passwords
+   and creates the profiles. [code], the first two [measured]
+3. `PhoneProvisioner.exe` processes `mxipcold_*`: most are `AppMetadata` (pointing to `System32\Manifests\*PackMan.xml`, which
+   registers the old-style shell programs such as Start and the settings pages); the rest are framework packages, `InboxPackage`
+   and policies. It then starts `PhoneProvisionerOEM.exe` and `MvProvisionHost.exe`, and records that it is complete in
+   `Software\Microsoft\PhoneProvisioner\ColdBootDone`. [code]
+4. OOBE (`oobeeng.dll`) starts `AppPreInstaller.exe`, which processes `MPAP_*`: [code] (the order, frameworks first and then apps,
+   is [inferred])
+   - `InboxPackage`: gives the `AppxManifest.xml` in SystemApps.
+   - `AppXPackage`: gives the stub package, the licence file that comes with the package, and the full package that
+     `AltPackagePathOnData` points to.
+5. Deployment goes through `pacmanserver.dll`, `InstallerWorker.exe` and the AppX deployment service, and writes `pacman.edb` and
+   StateRepository. [inferred] from strings and imports, not traced.
 
-`PhoneProvisioner.exe` 由 TaskSchedulerSvc 启动，见 `06-provisioning.md`。
+`PhoneProvisioner.exe` is started by TaskSchedulerSvc, see `06-provisioning.md`.
 
-provxml 引用检查【实测】：
+Check of the references in the provxml files [measured]:
 
-- full 中所有 `AltPackagePathOnData` 都有文件；core 中缺 10 个，正是它丢掉的完整版应用，对应的 `AppXPath` 占位包都在。
-- 有 6 个引用在整份包里都找不到文件，注册时会失败：`SoftAPPackMan.xml`、`SpeechCPL.xml`、`ZunePackMan.xml`、`NocenterSettingsPackMan.xml`，以及 MessageDialog 和 zStartApp 的 `AppxManifest.xml`。
+- In full, every `AltPackagePathOnData` has its file; in core 10 are missing, which are exactly the full versions of apps that it
+  drops; the stub packages in the matching `AppXPath` are all there.
+- For 6 references no file can be found anywhere in the packages, and their registration will fail: `SoftAPPackMan.xml`,
+  `SpeechCPL.xml`, `ZunePackMan.xml`, `NocenterSettingsPackMan.xml`, and the `AppxManifest.xml` of MessageDialog and zStartApp.
 
-## 10. 未决问题
+## 10. Open questions
 
-1. AccountProvSvc 还不能完整运行，要等内核支持空设备接口列表和装载 hive（第 6 节）。
-2. offlinesam 建的 SAM 与真机出厂镜像是否相同无从比较：没有真机的 SAM。相同的是代码、输入和 RID。
-3. ~~运行时 WowAA32Node 共享键表的位置~~：已查明，在 `wow64.dll` 里，外加 `smss.exe` 建立的 73 个链接（第 5 节）。
-4. 由 `UpdateAPI.dll` 的规则得出的描述符没有与真机对照过（没有真机的注册表）。
-5. 设备上没有查过解包后的 `user.nt.attributes` 是否都在（打包器接受了整个 `attributes.tsv`）。
-6. MapsBroker 现在是禁用的，理由写的是“地图下载”。但是地图控件用的 `MosHostClient.dll` 会打开并启动它，而镜像里有“地图”【证】。改成 `demand` 应当只在用到时多一个进程；没有试过，所以 0.7 不改，以后可以考虑。
+1. AccountProvSvc cannot run completely yet; that has to wait until the kernel supports an empty list of device interfaces and the
+   loading of hives (section 6).
+2. Whether the SAM made by offlinesam is the same as that of a real phone's factory image cannot be compared: there is no SAM of a
+   real phone. What is the same is the code, the input and the RIDs.
+3. ~~Where the table of keys shared with WowAA32Node is at run time~~: found, it is in `wow64.dll`, together with the 73 links
+   that `smss.exe` creates (section 5).
+4. The descriptors derived from the rules of `UpdateAPI.dll` have not been compared with a real phone (there is no registry of a
+   real phone).
+5. It has not been checked on a device whether every `user.nt.attributes` is there after unpacking (the packer accepted the whole
+   `attributes.tsv`).
+6. MapsBroker is disabled at present, with the reason "map downloads". But `MosHostClient.dll`, which the map control uses, opens
+   and starts it, and the image has Maps [proven]. Changing it to `demand` should cost one more process, and only when it is
+   used; this has not been tried, so 0.7 leaves it as it is, and it can be considered later.

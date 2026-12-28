@@ -19,14 +19,14 @@
 
 ---
 
-> **感谢 Everett 的 [PocketNT](https://github.com/everettjf/PocketNT)。** WinDroid 的内核是它的修改版，没有 PocketNT 就没有 WinDroid。
-
 WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.15254）：从第一个系统服务，到“开始”屏幕、设置和应用。
 微软的程序原样运行，直接跑在手机的处理器上。被替换的只有它们下面的那一层：一个用户态的 NT 内核，
 由 [PocketNT](https://github.com/everettjf/PocketNT) 派生而来，在应用的沙盒里回答它们的系统调用。
 
 > **开发中，供学习研究。** 还有不少毛病。本仓库和由它构建的 APK **不含任何微软的软件**：Windows 10 Mobile 的文件要由你自己准备，
 > 见 [Windows 镜像](docs/windows-image.md)（英文）。
+>
+> **感谢 Everett 的 [PocketNT](https://github.com/everettjf/PocketNT)。** WinDroid 的内核是它的修改版，没有 PocketNT 就没有 WinDroid。
 
 ## 演示
 
@@ -64,8 +64,6 @@ WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.1
 **不能用的：** 微软应用商店里的应用，以及预装的商店应用（闹钟和时钟、计算器、Excel、照片、Word 等）。Windows 启动它们时要核对许可证，
 而许可证只有商店发放，WinDroid 不绕过这项检查。电话、短信和蓝牙不在目标之内。完整列表见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)（英文）。
 
-**在哪里测试过：** 经常在 Android 12 和 16 的虚拟机上测试。真机还很少：一部 Android 17 的 Galaxy S26 能到开始屏幕。欢迎反馈。
-
 ## 原理
 
 Windows 10 Mobile 和安卓手机同为 arm64 架构，所以只需要替换内核。
@@ -75,7 +73,7 @@ Windows 10 Mobile 和安卓手机同为 arm64 架构，所以只需要替换内�
 - **微软的外壳。** 这个系统的状态栏、导航栏和开始屏幕都属于 `dwm.exe`，所以它原样运行。
 - **设备。** 手机的屏幕、触摸、扬声器、相机和电池，以 Windows 自己的设备的形式交给它。
 
-详细设计见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/research](docs/research)（中文），概览见 [docs/architecture.md](docs/architecture.md)（英文）。
+详细设计见 [docs/DESIGN.zh-CN.md](docs/DESIGN.zh-CN.md) 和 [docs/research](docs/research)（中文版是其中的 `*.zh-CN.md`），概览见 [docs/architecture.md](docs/architecture.md)（英文）。
 
 ## 要求
 
@@ -111,8 +109,6 @@ Windows 10 Mobile 已经多年没有安全更新。它的程序只有这个安�
 | [`apps/`](apps) | 本项目运行在 Windows 里的程序 | C++ |
 | [`provision/`](provision) | 记录首次启动的工具 | C、shell |
 | [`scripts/`](scripts) | 签名、检查 | shell |
-
-`w10m`、`run.w10m.app` 这些名字来自项目改名之前。
 
 ## 致谢
 
