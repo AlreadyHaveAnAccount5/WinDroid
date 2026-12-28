@@ -19,6 +19,8 @@
 
 ---
 
+> **感谢 Everett 的 [PocketNT](https://github.com/everettjf/PocketNT)。** WinDroid 的内核是它的修改版，没有 PocketNT 就没有 WinDroid。
+
 WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.15254）：从第一个系统服务，到“开始”屏幕、设置和应用。
 微软的程序原样运行，直接跑在手机的处理器上。被替换的只有它们下面的那一层：一个用户态的 NT 内核，
 由 [PocketNT](https://github.com/everettjf/PocketNT) 派生而来，在应用的沙盒里回答它们的系统调用。
@@ -29,13 +31,13 @@ WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.1
 ## 演示
 
 <p align="center">
-  <a href="assets/demo.mp4">
+  <a href="https://www.youtube.com/watch?v=oISihAvO2KA">
     <img src="assets/demo.jpg" alt="视频：Windows 10 Mobile 在安卓应用里启动，然后是开始屏幕、设置和应用" width="600">
   </a>
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4">观看视频</a> · 在 Android 16 虚拟机上录制
+  <a href="https://www.youtube.com/watch?v=oISihAvO2KA">在 YouTube 上观看视频</a> · 在 Android 16 虚拟机上录制
 </p>
 
 | 开始屏幕 | 所有应用 | 设置 |

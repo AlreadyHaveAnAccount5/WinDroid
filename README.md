@@ -19,6 +19,9 @@
 
 ---
 
+> **Thanks to [PocketNT](https://github.com/everettjf/PocketNT) by Everett.** WinDroid's kernel is a modified version of it.
+> Without PocketNT there would be no WinDroid.
+
 WinDroid starts the ARM64 edition of Windows 10 Mobile (build 10.0.15254) on an Android phone: from the first service to
 Start, Settings and apps. Microsoft's programs run unchanged and directly on the phone's processor. What is replaced is the
 part below them: a user-mode NT kernel, derived from [PocketNT](https://github.com/everettjf/PocketNT), answers their system
@@ -30,13 +33,13 @@ calls from inside the app's sandbox.
 ## Demo
 
 <p align="center">
-  <a href="assets/demo.mp4">
+  <a href="https://www.youtube.com/watch?v=oISihAvO2KA">
     <img src="assets/demo.jpg" alt="Video: Windows 10 Mobile starts inside an Android app, then Start, Settings and apps" width="600">
   </a>
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4">Watch the video</a> · recorded on an Android 16 virtual machine
+  <a href="https://www.youtube.com/watch?v=oISihAvO2KA">Watch the video on YouTube</a> · recorded on an Android 16 virtual machine
 </p>
 
 | Start | All apps | Settings |

@@ -16,7 +16,7 @@ WinDroid as a whole is under the [GNU GPL, version 3](LICENSE). These parts come
 The Rust crates that `cargo` downloads while building are listed in each `crates/*/Cargo.lock`; `cargo metadata` shows their licences,
 which are MIT, Apache-2.0, BSD, Zlib, 0BSD or Unicode-3.0. Among them is [liblzma](https://tukaani.org/xz/) (0BSD).
 
-The demo video (`assets/demo.mp4`) shows a part of the article *Windows 10 Mobile* of the English
+The [demo video](https://www.youtube.com/watch?v=oISihAvO2KA) shows a part of the article *Windows 10 Mobile* of the English
 [Wikipedia](https://en.wikipedia.org/wiki/Windows_10_Mobile) (CC BY-SA 4.0), and its captions are set in Microsoft's font
 [Selawik](https://github.com/microsoft/Selawik) (SIL Open Font License 1.1).
 
