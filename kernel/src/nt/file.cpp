@@ -34,6 +34,7 @@
 #include "disk.hpp"
 #include "ndis.hpp"
 #include "mount.hpp"
+#include "ril.hpp"
 #include "wifi.hpp"
 #include "nsi.hpp"
 #include "pcw.hpp"
@@ -269,6 +270,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         else if (windows_mobile() && (f = ndis_open(d))) {}  // nt/ndis.cpp
         else if (windows_mobile() && (f = wifi_open(d))) {}  // nt/wifi.cpp
+        else if (windows_mobile() && (f = ril_open(d))) {}   // nt/ril.cpp
         if (!f) {
             PN_INFO("[file] device %s is not available", narrow(rp.device).c_str());
             return st::OBJECT_NAME_NOT_FOUND;
@@ -451,6 +453,7 @@ NTSYS(NtReadFile) {
     if (f->dev == Device::RawDisk || static_cast<DiskPart>(f->part) == DiskPart::Volume) return st::INVALID_DEVICE_REQUEST;  // no sectors
     if (f->dev == Device::Afd) return afd_read_write(c, f, false);
     if (f->dev == Device::Wifi) return wifi_read(c, f, buf, len);
+    if (f->dev == Device::Ril) return ril_read(c, f, buf, len);
     if (f->dev == Device::Pipe && f->sock) return pipe_read(c, f, buf, len);
     if (f->dev == Device::ConDrv) {
         u64 done = 0;
@@ -497,6 +500,7 @@ NTSYS(NtWriteFile) {
     ssize_t n;
     if (f->dev == Device::RawDisk || static_cast<DiskPart>(f->part) == DiskPart::Volume) return st::INVALID_DEVICE_REQUEST;  // no sectors
     if (f->dev == Device::Afd) return afd_read_write(c, f, true);
+    if (f->dev == Device::Ril) return ril_write(c, f, buf, len);
     if (f->dev == Device::Pipe && f->sock) return pipe_write(c, f, buf, len);
     if (f->dev == Device::ConDrv) {
         u64 done = 0;

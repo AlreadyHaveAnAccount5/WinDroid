@@ -19,8 +19,8 @@ android {
         minSdk = 31
         // Not 28, which would allow execve() and execmod for files of the app: see docs/research/05-app-packaging.md.
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.7.3"
+        versionCode = 12
+        versionName = "0.7.4"
         ndk { abiFilters += "arm64-v8a" }
         // Beside the installation that somebody else is testing.
         providers.gradleProperty("w10m.suffix").orNull?.let { applicationIdSuffix = it }

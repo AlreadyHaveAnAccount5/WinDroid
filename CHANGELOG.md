@@ -2,6 +2,18 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.4
+
+- All 28 preinstalled Microsoft Store apps now open and render cleanly (Alarms & Clock, Calculator, Camera, Excel, Feedback Hub,
+  Groove Music, Maps, Messaging, Money, Movies & TV, News, OneDrive, OneNote, Outlook Calendar, Outlook Mail, People, Phone,
+  Photos, PowerPoint, Skype, Store, Tips, View 3D Preview, Voice Recorder, Wallet, Weather, Word, Xbox).
+- Registry: enable Store `ApiBypass` (ARM64 and `WowAA32Node`), restore `MapsBroker` to demand-start, and populate
+  `DeviceTargetingInfo` defaults at boot and in `full.toml`.
+- Kernel: add virtual no-SIM RIL device (`\Device\PntRil`) for Phone, handle `ProcessMemoryExhaustionInfo` (`0x3E`) for Outlook
+  Mail/Calendar (`HxTsr.exe`), map `\BaseNamedObjects\AppContainerNamedObjects` for OneNote (`RuntimeBroker`), and allow
+  single-register Thumb-2 `LDM`/`STM` in `dynarmic` for Skype.
+- App: strip the expired `SGSignature` trailer from Xbox SmartGlass `7.rsrc` before boot so Xbox opens past 2024.
+
 ## 0.7.3
 
 - The app can be built without Windows files. Such a build starts a Windows that is installed already, or asks for a pack

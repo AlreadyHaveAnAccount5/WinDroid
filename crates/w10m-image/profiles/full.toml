@@ -390,7 +390,7 @@ start = "disabled"
 reason = "selfhost: debugging, measuring and control from a PC"
 
 [[service]]
-names = ["TrustedInstaller", "wuauserv", "UsoSvc", "DuSvc", "UpdateManagerSvc", "MapsBroker", "Sysmain"]
+names = ["TrustedInstaller", "wuauserv", "UsoSvc", "DuSvc", "UpdateManagerSvc", "Sysmain"]
 start = "disabled"
 reason = "updates, which this system never gets; map downloads; prefetching from a disk that is not there"
 
@@ -699,3 +699,103 @@ name = "Data0"
 kind = "REG_BINARY"
 value = '7590BDA33E06830D'
 reason = "its start: the WNF state 0d83063ea3bd9075, when an app was uninstalled"
+
+# --- Store app license bypass & DeviceTargetingInfo (28/28 Store apps) ---
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Store'
+name = "ApiBypass"
+kind = "REG_DWORD"
+value = '0x1'
+reason = "bypass ClipSVC / Microsoft Store offline license validation for preinstalled Store apps (ARM64)"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SOFTWARE\WowAA32Node\Microsoft\Windows\CurrentVersion\Store'
+name = "ApiBypass"
+kind = "REG_DWORD"
+value = '0x1'
+reason = "bypass ClipSVC / Microsoft Store offline license validation for preinstalled Store apps (ARM32)"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneFriendlyName"
+kind = "REG_SZ"
+value = "Windows phone"
+reason = "Tips (WhatsNew.Store.exe) and other Store apps query DeviceTargetingInfo on startup"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneManufacturer"
+kind = "REG_SZ"
+value = "MicrosoftMDG"
+reason = "Tips (WhatsNew.Store.exe) requires PhoneManufacturer in DeviceTargetingInfo"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneManufacturerDisplayName"
+kind = "REG_SZ"
+value = "Microsoft"
+reason = "DeviceTargetingInfo OEM metadata for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneManufacturerModelName"
+kind = "REG_SZ"
+value = "RM-1104_1000"
+reason = "DeviceTargetingInfo model metadata for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneModelName"
+kind = "REG_SZ"
+value = "Lumia 950"
+reason = "DeviceTargetingInfo model name for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneHardwareVariant"
+kind = "REG_SZ"
+value = "RM-1104"
+reason = "DeviceTargetingInfo hardware variant for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneHardwareRevision"
+kind = "REG_SZ"
+value = "1.0.0.0"
+reason = "DeviceTargetingInfo hardware revision for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneFirmwareRevision"
+kind = "REG_SZ"
+value = "01078.00053.16236.35005"
+reason = "DeviceTargetingInfo firmware revision for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneSOCVersion"
+kind = "REG_SZ"
+value = "8992"
+reason = "DeviceTargetingInfo SoC version for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneROMVersion"
+kind = "REG_SZ"
+value = "10.0.15254.603"
+reason = "DeviceTargetingInfo ROM version for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneMobileOperatorName"
+kind = "REG_SZ"
+value = "000-88"
+reason = "DeviceTargetingInfo operator code for Store apps"
+
+[[registry]]
+key = 'HKEY_LOCAL_MACHINE\SYSTEM\Platform\DeviceTargetingInfo'
+name = "PhoneMobileOperatorDisplayName"
+kind = "REG_SZ"
+value = "Open Market"
+reason = "DeviceTargetingInfo operator name for Store apps"

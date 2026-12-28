@@ -1780,6 +1780,39 @@ static void mount_all() {
                 set_dword(s, u"Type", 0x20);
         }
 
+    // Store app compatibility on existing and fresh drives:
+    // 1. Bypass offline ClipSVC / Store licence checks for preinstalled ARM64 and ARM32 Store apps.
+    for (bool wow32 : {false, true}) {
+        RegNode* store = &ensure(machine, u"SOFTWARE", false);
+        if (wow32) store = &ensure(*store, u"WowAA32Node", false);
+        for (const char16_t* k : {u"Microsoft", u"Windows", u"CurrentVersion", u"Store"}) store = &ensure(*store, k, false);
+        set_dword(*store, u"ApiBypass", 1);
+    }
+    // 2. Maps.exe needs MapsBroker to be demand-start (3); older images had it disabled (4).
+    if (RegNode* maps = reg_child(services, u"MapsBroker")) {
+        if (const RegValue* v = reg_value(*maps, u"Start"); v && v->data.size() == 4 && v->data[0] == 4)
+            set_dword(*maps, u"Start", 3);
+    }
+    // 3. Tips (WhatsNew.Store.exe) queries DeviceTargetingInfo on startup.
+    RegNode& dti = ensure(ensure(*system, u"Platform", false), u"DeviceTargetingInfo", false);
+    if (!reg_value(dti, u"PhoneManufacturer")) {
+        static constexpr std::pair<const char16_t*, const char16_t*> kDti[] = {
+            {u"PhoneFriendlyName", u"Windows phone"},
+            {u"PhoneManufacturer", u"MicrosoftMDG"},
+            {u"PhoneManufacturerDisplayName", u"Microsoft"},
+            {u"PhoneManufacturerModelName", u"RM-1104_1000"},
+            {u"PhoneModelName", u"Lumia 950"},
+            {u"PhoneHardwareVariant", u"RM-1104"},
+            {u"PhoneHardwareRevision", u"1.0.0.0"},
+            {u"PhoneFirmwareRevision", u"01078.00053.16236.35005"},
+            {u"PhoneSOCVersion", u"8992"},
+            {u"PhoneROMVersion", u"10.0.15254.603"},
+            {u"PhoneMobileOperatorName", u"000-88"},
+            {u"PhoneMobileOperatorDisplayName", u"Open Market"},
+        };
+        for (auto [k, v] : kDti) set_sz(dti, k, v);
+    }
+
 }
 
 // Whether two keys and all in them are the same. What differs is logged.

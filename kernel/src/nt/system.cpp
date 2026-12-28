@@ -579,6 +579,10 @@ void ensure_namespace() {
                             std::make_shared<SymbolicLink>(u"\\Sessions\\1\\BaseNamedObjects"), ex);
     Namespace::get().insert(u"\\BaseNamedObjects\\Global", std::make_shared<SymbolicLink>(u"\\BaseNamedObjects"), ex);
     Namespace::get().insert(u"\\BaseNamedObjects\\Local", std::make_shared<SymbolicLink>(u"\\BaseNamedObjects"), ex);
+    Namespace::get().insert(u"\\Sessions\\1\\BaseNamedObjects\\AppContainerNamedObjects",
+                            std::make_shared<SymbolicLink>(session + u"\\AppContainerNamedObjects"), ex);
+    Namespace::get().insert(u"\\BaseNamedObjects\\AppContainerNamedObjects",
+                            std::make_shared<SymbolicLink>(session + u"\\AppContainerNamedObjects"), ex);
     // Drive letters and volume names are links to volumes. The files on them are found without these.
     for (const char16_t* d : {u"\\??\\", u"\\GLOBAL??\\"})
         for (const char16_t* name : {u"PhysicalDrive0", kDiskInterface})

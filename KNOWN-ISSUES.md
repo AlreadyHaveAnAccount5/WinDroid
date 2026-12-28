@@ -1,16 +1,13 @@
 # Known issues
 
-State of 0.7.3. "Tested" means virtual machines with Android 12 and 16 unless a phone is named.
+State of 0.7.4. "Tested" means virtual machines with Android 12 and 16 unless a phone is named.
 
 ## Will not work
 
-- **Apps from Microsoft's Store**, and the preinstalled apps that belong to it: Alarms & Clock, Calculator, Edge, Excel, Groove,
-  Maps, OneNote, Outlook, Photos, PowerPoint, Skype, Voice Recorder, Word and others. They stay in the list of apps and do not open.
-  Windows asks for a licence that only the Store gives out. WinDroid does not patch that check, extract keys or make licences up.
-  The project's own Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+ cover the everyday uses.
+- **Online services of Microsoft** that have been shut down for this Windows (including Microsoft Store downloads and sign-in;
+  all 28 preinstalled Store apps open locally as of 0.7.4, though features requiring retired online endpoints will not connect).
 - **Phones with memory pages of 16 KB.** Windows' programs are made for pages of 4 KB.
-- **Telephony, SMS, Bluetooth, NFC**: not goals.
-- **Online services of Microsoft** that have been shut down for this Windows.
+- **Telephony, SMS, Bluetooth, NFC**: not goals (Phone opens with a virtual no-SIM line).
 
 ## Phones
 

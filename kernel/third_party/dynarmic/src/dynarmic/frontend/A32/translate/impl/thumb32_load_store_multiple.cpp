@@ -68,7 +68,7 @@ bool TranslatorVisitor::thumb32_LDMDB(bool W, Reg n, Imm<16> reg_list) {
     const auto regs_imm = reg_list.ZeroExtend();
     const auto num_regs = static_cast<u32>(mcl::bit::count_ones(regs_imm));
 
-    if (n == Reg::PC || num_regs < 2) {
+    if (n == Reg::PC || num_regs < 1) {
         return UnpredictableInstruction();
     }
     if (reg_list.Bit<15>() && reg_list.Bit<14>()) {
@@ -93,7 +93,7 @@ bool TranslatorVisitor::thumb32_LDMIA(bool W, Reg n, Imm<16> reg_list) {
     const auto regs_imm = reg_list.ZeroExtend();
     const auto num_regs = static_cast<u32>(mcl::bit::count_ones(regs_imm));
 
-    if (n == Reg::PC || num_regs < 2) {
+    if (n == Reg::PC || num_regs < 1) {
         return UnpredictableInstruction();
     }
     if (reg_list.Bit<15>() && reg_list.Bit<14>()) {
@@ -126,7 +126,7 @@ bool TranslatorVisitor::thumb32_STMIA(bool W, Reg n, Imm<15> reg_list) {
     const auto regs_imm = reg_list.ZeroExtend();
     const auto num_regs = static_cast<u32>(mcl::bit::count_ones(regs_imm));
 
-    if (n == Reg::PC || num_regs < 2) {
+    if (n == Reg::PC || num_regs < 1) {
         return UnpredictableInstruction();
     }
     if (W && mcl::bit::get_bit(static_cast<size_t>(n), regs_imm)) {
@@ -145,7 +145,7 @@ bool TranslatorVisitor::thumb32_STMDB(bool W, Reg n, Imm<15> reg_list) {
     const auto regs_imm = reg_list.ZeroExtend();
     const auto num_regs = static_cast<u32>(mcl::bit::count_ones(regs_imm));
 
-    if (n == Reg::PC || num_regs < 2) {
+    if (n == Reg::PC || num_regs < 1) {
         return UnpredictableInstruction();
     }
     if (W && mcl::bit::get_bit(static_cast<size_t>(n), regs_imm)) {

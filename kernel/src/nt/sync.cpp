@@ -17,6 +17,7 @@
 #include "security.hpp"
 #include "token.hpp"
 #include "../win32k/session.hpp"
+#include "../owner.hpp"
 #include "accounts.hpp"
 
 namespace pn {
@@ -28,8 +29,33 @@ namespace pn {
 // An app container has a directory of its own, where Global\\ and Session\\n\\ lead out to the common one.
 static void simplify(std::u16string& p) {
     static const std::u16string own = u"\\SESSIONS\\1\\BASENAMEDOBJECTS", base = u"\\BASENAMEDOBJECTS",
-                                apps = u"\\APPCONTAINERNAMEDOBJECTS\\";
+                                apps = u"\\APPCONTAINERNAMEDOBJECTS\\",
+                                bno_ac = u"\\BASENAMEDOBJECTS\\APPCONTAINERNAMEDOBJECTS";
     std::u16string up = upcase(p);
+    // On Windows, \Sessions\<n>\BaseNamedObjects\AppContainerNamedObjects is a symlink to \Sessions\<n>\AppContainerNamedObjects.
+    if (up.compare(0, own.size(), own) == 0) {
+        p.erase(0, 11);  // "\\Sessions\\1"
+        up.erase(0, 11);
+    }
+    if (up.compare(0, base.size() + 1, base + u"\\") == 0) {
+        for (;;) {
+            size_t at = base.size() + 1, n = 0;
+            if (up.compare(at, 7, u"GLOBAL\\") == 0) n = 7;
+            else if (up.compare(at, 6, u"LOCAL\\") == 0) n = 6;
+            else if (up.compare(at, 8, u"SESSION\\") == 0) {
+                size_t e = up.find(u'\\', at + 8);
+                if (e != std::u16string::npos) n = e + 1 - at;
+            }
+            if (!n) break;
+            p.erase(at, n);
+            up.erase(at, n);
+        }
+        if (up.compare(0, bno_ac.size(), bno_ac) == 0 && (up.size() == bno_ac.size() || up[bno_ac.size()] == u'\\')) {
+            std::u16string sess = u"\\Sessions\\" + widen(std::to_string(owner().session));
+            p.replace(0, base.size(), sess);
+            up = upcase(p);
+        }
+    }
     if (size_t at = up.find(apps); at != std::u16string::npos && up.compare(0, 10, u"\\SESSIONS\\") == 0) {
         at = up.find(u'\\', at + apps.size());
         if (at++ == std::u16string::npos) return;
@@ -37,23 +63,18 @@ static void simplify(std::u16string& p) {
         if (up.compare(at, 7, u"GLOBAL\\") != 0 && up.compare(at, 8, u"SESSION\\") != 0) return;
         p = u"\\BaseNamedObjects\\" + p.substr(at);
         up = upcase(p);
-    }
-    if (up.compare(0, own.size(), own) == 0) {
-        p.erase(0, 11);  // "\\Sessions\\1"
-        up.erase(0, 11);
-    }
-    if (up.compare(0, base.size() + 1, base + u"\\") != 0) return;
-    for (;;) {
-        size_t at = base.size() + 1, n = 0;
-        if (up.compare(at, 7, u"GLOBAL\\") == 0) n = 7;
-        else if (up.compare(at, 6, u"LOCAL\\") == 0) n = 6;
-        else if (up.compare(at, 8, u"SESSION\\") == 0) {
-            size_t e = up.find(u'\\', at + 8);
-            if (e != std::u16string::npos) n = e + 1 - at;
+        for (;;) {
+            size_t b = base.size() + 1, n = 0;
+            if (up.compare(b, 7, u"GLOBAL\\") == 0) n = 7;
+            else if (up.compare(b, 6, u"LOCAL\\") == 0) n = 6;
+            else if (up.compare(b, 8, u"SESSION\\") == 0) {
+                size_t e = up.find(u'\\', b + 8);
+                if (e != std::u16string::npos) n = e + 1 - b;
+            }
+            if (!n) return;
+            p.erase(b, n);
+            up.erase(b, n);
         }
-        if (!n) return;
-        p.erase(at, n);
-        up.erase(at, n);
     }
 }
 
