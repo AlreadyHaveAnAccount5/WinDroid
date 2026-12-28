@@ -1,0 +1,335 @@
+package run.w10m.app
+
+import android.content.Context
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.system.OsConstants
+import android.util.Log
+import android.widget.Toast
+
+/** The one Windows of this app: unpacks it, runs it, and tells the activity how it is. For the main thread. */
+class Session private constructor(private val context: Context) : Link.Listener {
+    sealed interface State {
+        data object Off : State
+        /** Android would end Windows once it has many processes; the user is asked to change that first. */
+        data object Limited : State
+        /** The app has no files of Windows in it, and the user is asked for a pack of them. [wrong]: what became of the last one. */
+        data class Choose(val ask: Windows.Ask, val wrong: String?) : State
+        data class Unpacking(val work: Windows.Work, val done: Float?) : State
+        data object Starting : State
+        data object Running : State
+        /** Windows ends its programs and services and saves; it has been asked to. */
+        data object Closing : State
+        data class Failed(val why: String) : State
+    }
+
+    val windows = Windows(context)
+    var state: State = State.Off
+        private set
+    var onState: (State) -> Unit = {}
+    /** On a thread of the link. */
+    @Volatile var onNewFrame: (Frame, Rect?) -> Unit = { _, _ -> }
+    @Volatile var frame: Frame? = null
+        private set
+    var link: Link? = null
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private var device: Device? = null
+    private var sound: Sound? = null
+    /** On Sound's thread. */
+    @Volatile var onSoundHint: (Sound.Hint) -> Unit = {}
+    @Volatile private var visible = false
+    val camera = Camera(context)
+    val wifi = Wifi(context)
+    private var process: Process? = null
+    /** Ends the processes of the last Windows. The next one waits for it, or its own would be ended as well. */
+    private var ending: Thread? = null
+    /** When Windows restarted by itself. */
+    private val restarts = ArrayDeque<Long>()
+    /** While the drive is unpacked, and while Windows does what it does only once. */
+    private val awake = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "w10m:setup").apply { setReferenceCounted(false) }
+    /** Whether Windows is still setting itself up, as far as is known. */
+    var settingUp = false
+        private set
+    /** Counts starts and stops: what an earlier one still has to say is not heard. */
+    private var round = 0
+
+    private fun become(s: State) {
+        val other = s::class != state::class
+        if (other) Log.i(TAG, "$s")
+        state = s
+        // In the other states the service is there.
+        if (other && s != State.Off && s != State.Limited && s !is State.Choose && s !is State.Failed) SessionService.update(context)
+        onState(s)
+    }
+
+    /** Whether there is a view that shows the screen. Windows starts with the first one. */
+    fun seen(yes: Boolean) {
+        if (yes) link?.size(WIDTH, HEIGHT) else link?.size(0, 0)
+        camera.seen(yes)
+        wifi.seen(yes)
+        visible = yes
+        device?.seen(yes)
+        if (!yes) return
+        when (state) {
+            State.Off -> start()
+            State.Limited, is State.Choose, is State.Failed -> {}
+            // If the user had left while it was started, Android refused it. Without it Android ends all of Windows in the
+            // background, for the processor time that its processes take (02-kernel.md, section 5).
+            else -> SessionService.start(context)
+        }
+    }
+
+    /** Until the app ends, or Android has ended Windows: the user wants it with few processes rather than change Android. */
+    private var despite = false
+
+    fun startDespite() {
+        despite = true
+        start()
+    }
+
+    /** The user wants to choose a pack. */
+    fun choose() = choose(null)
+
+    private fun choose(wrong: String?) {
+        end()
+        SessionService.stop(context)
+        become(State.Choose(windows.ask(), wrong))
+    }
+
+    /** The user has chosen this one. Windows starts with it as soon as it is copied. */
+    fun take(pack: Uri) {
+        // Off: Android had ended the app while the user was choosing.
+        if (state !is State.Choose && state != State.Off) return
+        val mine = ++round
+        SessionService.start(context)
+        become(State.Unpacking(Windows.Work.COPY, null))
+        awake.acquire(60 * 60 * 1000L)
+        fun later(what: () -> Unit) = main.post { if (round == mine) what() }
+        Thread({
+            try {
+                windows.take(pack) { done -> later { become(State.Unpacking(Windows.Work.COPY, done)) } }
+                later {
+                    awake.release()
+                    start()
+                }
+            } catch (e: Exception) { // that of another app, too, which has the file
+                Log.i(TAG, "copy", e)
+                later { choose(e.message ?: "$e") }
+            }
+        }, "copy").start()
+    }
+
+    fun start() {
+        val mine = ++round
+        windows.unfit()?.let { return become(State.Failed(it)) }
+        if (!windows.packed) {
+            val cutOff = windows.copyCutOff()
+            if (cutOff || windows.lacksPack()) return choose(if (cutOff) context.getString(R.string.pack_cut_off) else null)
+        }
+        if (!despite && !windows.limit.lifted()) {
+            SessionService.stop(context)
+            return become(State.Limited)
+        }
+        settingUp = windows.settingUp()
+        SessionService.start(context)
+        become(State.Starting)
+        awake.acquire(60 * 60 * 1000L)
+        val began = SystemClock.elapsedRealtime()
+        fun later(what: () -> Unit) = main.post { if (round == mine) what() }
+        val last = ending
+        Thread({
+            try {
+                last?.join()
+                windows.endStrays()
+                windows.unpack({ p -> main.post { if (round == mine) process = p else p.destroy() } }) { work, done ->
+                    later { become(State.Unpacking(work, done)) }
+                }
+                later {
+                    // The time this took does not count between restarts, or a Windows that never comes up would be
+                    // started for ever when the drive is put back each time.
+                    val took = SystemClock.elapsedRealtime() - began
+                    restarts.indices.forEach { restarts[it] += took }
+                    startKernel()
+                }
+            } catch (e: Exception) {
+                Log.i(TAG, "unpack", e)
+                // The pack was damaged, and nothing but another one helps.
+                later { if (windows.lacksPack()) choose(e.message) else fail(e.message ?: "$e") }
+            }
+        }, "unpack").start()
+    }
+
+    private fun startKernel() {
+        val mine = round
+        become(State.Starting)
+        val socket = "w10m.${android.os.Process.myPid()}.${System.nanoTime()}"
+        val p = try {
+            windows.startKernel(socket, WIDTH, HEIGHT)
+        } catch (e: java.io.IOException) {
+            return fail("$e")
+        }
+        process = p
+        val sound = Sound(context) { h -> visible.also { if (it) onSoundHint(h) } }.also { this.sound = it }
+        link = Link(socket, WIDTH, HEIGHT, this, sound).also { l ->
+            device = Device(context, main, l::tell).apply { seen(visible); start() }
+            camera.begin(l::tell)
+            wifi.begin(l::tell)
+        }
+        watchSetup(mine)
+        Thread({
+            val code = p.waitFor()
+            // Later, so that a last word of the kernel on the link, that it ends or restarts, comes first.
+            main.postDelayed({
+                if (round != mine) return@postDelayed
+                if (state == State.Closing) return@postDelayed stop()
+                if (code == 128 + OsConstants.SIGKILL) {
+                    // Most likely the limit: "Try again" leads to what can be done about it.
+                    despite = false
+                    windows.limit.told = false
+                }
+                fail(windows.why(code))
+            }, 500)
+        }, "kernel").start()
+    }
+
+    /** Android must not end Windows, nor put it to sleep, while it sets itself up. Looked at again and again. */
+    private fun watchSetup(mine: Int) {
+        if (round != mine || state == State.Closing) return
+        val busy = windows.settingUp()
+        if (busy != settingUp) {
+            Log.i(TAG, if (busy) "Windows sets itself up" else "Windows has set itself up")
+            settingUp = busy
+            SessionService.update(context)
+            if (!busy && visible && windows.soundComesLater()) Toast.makeText(context, R.string.sound_later, Toast.LENGTH_LONG).show()
+        }
+        windows.tidy()
+        if (busy) awake.acquire(60 * 60 * 1000L) else awake.release()
+        main.postDelayed({ watchSetup(mine) }, 5000)
+    }
+
+    /** A volume key. False: Android is to have it. */
+    fun volume(code: Int, down: Boolean): Boolean {
+        val link = link ?: return false
+        // With Android's volume at 0 Windows' keys change nothing that can be heard: Android has them until it is 1.
+        if (code != 0xAD && context.getSystemService(android.media.AudioManager::class.java).getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0) return false
+        if (down) sound?.touched()
+        link.key(code, down)
+        return true
+    }
+
+    private fun fail(why: String) {
+        stop()
+        become(State.Failed(why))
+    }
+
+    /**
+     * The user turns Windows off. It does that in order, as a phone does: services write what they still have in memory.
+     * About 20 s of it are one service that waits for a modem (UserDataSvc, 02-kernel.md).
+     */
+    fun turnOff() {
+        val link = link
+        if (state != State.Running || link == null) return stop()
+        val mine = round
+        become(State.Closing)
+        awake.acquire(CLOSING + 10_000)
+        link.turnOff()
+        main.postDelayed({
+            if (round != mine) return@postDelayed
+            Log.w(TAG, "Windows did not end by itself")
+            stop()
+        }, CLOSING)
+    }
+
+    fun stop() = stop(false)
+
+    private fun stop(byItself: Boolean) {
+        end(byItself)
+        SessionService.stop(context)
+        become(State.Off)
+    }
+
+    /** [byItself]: Windows is just ending, and only has to be waited for. */
+    private fun end(byItself: Boolean = false) {
+        round++
+        device?.stop()
+        device = null
+        camera.end()
+        wifi.end()
+        link?.close()
+        link = null
+        sound?.stop()
+        sound = null
+        frame = null
+        settingUp = false
+        awake.release()
+        process?.let { ending = Thread { windows.end(it, byItself) }.apply { start() } }
+        process = null
+    }
+
+    override fun onFrame(frame: Frame, part: Rect?) {
+        val first = this.frame == null
+        this.frame = frame
+        onNewFrame(frame, part)
+        if (first) main.post {
+            if (state != State.Starting) return@post
+            become(State.Running)
+            windows.toStart().forEach { link?.start(it) }
+        }
+    }
+
+    override fun onCamera(line: String, memory: java.io.FileDescriptor?) = camera.take(line, memory)
+
+    override fun onWifi(line: String) = wifi.take(line)
+
+    override fun onGone() = camera.gone()
+
+    override fun onEnded(restart: Boolean) {
+        val mine = round
+        main.post {
+            if (round != mine) return@post
+            // Whatever the reason: who turns it off does not want it again.
+            if (!restart || state == State.Closing) return@post stop(true)
+            // As a phone does when a process ends that Windows cannot do without. The service stays: while the app is
+            // not in front, it could not be started again.
+            val now = SystemClock.elapsedRealtime()
+            restarts.addLast(now)
+            while (now - restarts.first() > RESTARTS_WITHIN) restarts.removeFirst()
+            // An app that was being installed when Android ended Windows can cost the next start, and so can each of several:
+            // two in a row have been seen, and then all went well (02-kernel.md, section 5).
+            if (restarts.size > if (windows.settingUp()) RESTARTS_SETTING_UP else RESTARTS) {
+                restarts.clear()
+                return@post fail(context.getString(R.string.restarts_often) + "\n\n" + Windows.tail(windows.kernelLog, 600))
+            }
+            Log.i(TAG, "Windows restarts")
+            end(true)
+            // A page of ours would be gone before it can be read: the first picture of Windows comes at once.
+            Toast.makeText(context, R.string.starting_again, Toast.LENGTH_LONG).show()
+            start()
+        }
+    }
+
+    companion object {
+        const val TAG = "W10M"
+
+        /** The phone's screen, whatever the device's is: the system has its pictures and layouts for this one only. */
+        const val WIDTH = 1440
+        const val HEIGHT = 2560
+
+        /** As long as Windows may take to end, in milliseconds; 21 s were measured. */
+        private const val CLOSING = 40_000L
+
+        /** More restarts than this within the time, in milliseconds, and Windows is not started again by itself. */
+        private const val RESTARTS = 5
+        private const val RESTARTS_SETTING_UP = 8
+        private const val RESTARTS_WITHIN = 3 * 60 * 1000L
+        private var one: Session? = null
+
+        fun get(context: Context) = one ?: Session(context.applicationContext).also { one = it }
+    }
+}

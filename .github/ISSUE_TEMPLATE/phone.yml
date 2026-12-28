@@ -1,0 +1,37 @@
+name: How it runs on a phone
+description: Which phone, and how far Windows came. Also when everything works.
+title: "[phone] "
+labels: [phone]
+body:
+  - type: input
+    id: phone
+    attributes:
+      label: Phone, processor, Android version
+      placeholder: "Pixel 10 Pro, Tensor G5, Android 16"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: WinDroid version
+      placeholder: "0.7.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: reached
+    attributes:
+      label: How far it came
+      options:
+        - The app does not start
+        - Unpacking fails
+        - Windows does not start
+        - The setup wizard
+        - Start
+        - Start, and apps open
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What you noticed
+      description: Time to unpack and to start, speed, sound, camera, what fails. Was the child process limit lifted?

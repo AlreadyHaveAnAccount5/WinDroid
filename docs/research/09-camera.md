@@ -1,0 +1,150 @@
+# 09 相机：手机的摄像头作为 Windows 的视频设备，和自写的相机应用
+
+状态（2026-12-27）：Windows 里能看到前后两个摄像头，MediaCapture、Media Foundation、XAML 预览都能取到画面；自写应用“相机+”能预览、拍照、切换、看上一张。
+隐私开关（Windows 的和 Android 的）都有效。内核的全部测试通过（88 项）。内核部分已合入 `kernel/`。
+
+标记：【实测】在 VM 里运行过；【静态】由反汇编、导入表或扫描得出；【推断】没有直接证据。
+**范围**：Android 16 虚拟机，它的两个摄像头是虚拟的（给出一幅渐变色和一个移动的方块）。**没有在真手机上试过**；VM 关闭了 SELinux。
+
+## 1. 结论
+
+- 相机以我们自己的媒体源 DLL（`pntcamera.dll`）进入 Windows：在设备接口的注册表键里写 `CustomCaptureSourceClsid`，Media Foundation 就会加载它。微软的文件都不改。【实测】
+- 画面在 App 进程里由 Camera2 取得，经共享内存直接到使用它的 Windows 程序。相机本身**不多出进程**，FrameServer 服务不运行。【实测】
+  进程总数（含 App 自己和测试用的两个）：打开“相机+”前 26，打开后 28；Android 的上限是 32 个子进程。
+- 只有 Windows 的程序正在取画面时，Android 的相机才打开。程序停止、挂起、被结束，或者 App 退到后台，相机都会关闭（第 5 节）。【实测】
+- **Windows 的“隐私 > 相机”开关由内核检查**，不只由 DLL 检查：DLL 在应用自己的进程里，应用可以绕过它（第 4 节，实际发生过）。【实测】
+
+## 2. 路径
+
+```
+Camera2（App 进程）→ 共享内存（4 格，NV12）→ \Device\PntCamera（内核）→ pntcamera.dll（媒体源，在使用者的进程里）→ Media Foundation / MediaCapture → 应用
+```
+
+| 部分 | 在哪里 | 做什么 |
+|---|---|---|
+| App | `Camera.kt`，crate `w10m-camera` | 列出摄像头；按内核的要求开关；把 YUV 转成 BT.601 有限范围的 NV12 放进共享内存；第一次需要时请求 CAMERA 权限 |
+| 共享内存 | `driver/common/camera.hpp` | 4 格，每格 4 MB；futex 唤醒；Windows 一侧只能读，`VirtualProtect` 也不能改成可写；只有得到同意的程序才映射它；流结束后内存还给系统，不留画面 |
+| 内核 | `src/nt/camera.cpp` | 设备 `\\.\PntCamera`；同一时间只有一个流；权限；宣布两个设备接口（KSCATEGORY_VIDEO_CAMERA） |
+| 媒体源 | `driver/camera/main.cpp` | 约 16 KB，ARM64。ARM32 的一份也能构建，**没有运行过** |
+
+每幅 1920x1440 的转换在 Mac 上用 150–194 µs。读画面的平均延迟 1–9 ms（从 Android 的时间戳到程序拿到）。【实测】
+
+## 3. 让 Media Foundation 使用进程内的媒体源
+
+- `EnableFrameServerMode`（`HKLM\SOFTWARE\Microsoft\Windows Media Foundation\Platform`）：缺少或为 0 时，媒体源在程序自己的进程里；为 1 时走 FrameServer 服务。【静态】mfcore.dll
+- 完整启动手机时，`LegacyCameraSecurity.exe` 每次都会运行；这个值**不存在**时，它写入 1，然后我们的源以 80070003 失败。没有相机的内核上它也写：0.6 和 0.6.1 用过的盘，日志里都有 1。【实测】
+  所以内核在每次会话开始时把它设为 0，不管原来是什么：我们的源在 FrameServer 服务里不能工作，没有人会有理由要 1。
+- 同样在每次开始时重新写好的：媒体源的 `InprocServer32`、每个相机的 `CustomCaptureSourceClsid` 和名字。注册表的内容是“镜像 + 我们的改动 + 日志”，日志在最后，所以这一步要在读完日志之后再做一次；值没有变就不写日志。
+  测试 `camera` 先把这些值改坏，再开始一个新的会话。【实测】
+- `DeviceCensus.exe` 第一次启动时会打开每个相机，只为读格式。所以桌面程序只在真正开始取画面（Start）时才请求用户同意；应用容器里的程序在初始化时请求。【实测】
+
+## 4. 权限：谁能用相机
+
+| 检查 | 在哪里 | 说明 |
+|---|---|---|
+| 清单里的 `webcam` 能力 | 内核 | 没有就拒绝，每次调用都检查 |
+| Windows 的总开关和每个应用的开关 | 内核；DLL 也问 `DeviceAccessInformation` | 总开关是 Allow，**并且**这个应用是 Allow。其他一律算不允许：还没问过（Prompt）、没有值、值读不出来。总开关的 Allow 由 Windows 在首次启动时写入【实测】 |
+| 管理策略 `AllowCamera` | 内核，对所有程序 | Windows 自己只在 MediaCapture 的路上检查（`MFCaptureEngine.dll`）【静态】；直接用 Media Foundation 的程序会绕过，所以内核也查 `PolicyManager\current\device\Camera` |
+| Android 的 CAMERA 权限 | App | 第一次取画面时弹出 Android 的询问；拒绝后 Windows 里得到 80070005；下次用时再问 |
+
+桌面程序（不在应用容器里）不受 Windows 开关限制，与电脑上一样；`AllowCamera` 和 Android 的权限对它们同样有效。
+`AllowCamera` = 0 时桌面程序读画面得到 80070005，Android 的相机不打开；去掉这个值后又能读。【实测】
+
+内核读的就是设置应用写的值：`HKCU\Software\Microsoft\Windows\CurrentVersion\DeviceAccess\{Global 或包的 SID}\{E5323777-F976-4F5B-9B55-B94699C46E44}` 的 `Value`。
+请求使用、开始取画面时检查，取画面期间每秒再查一次；不再问的程序 1.5 秒后也得不到画面。改为不允许时，程序同时失去那块内存，否则它会看到下一个程序的画面。
+
+应用不能自己把上面的值写成 Allow：内核不让应用容器改 DeviceAccess 和 `AllowCamera` 所在的键（02-kernel.md 第 21 节，测试 `consent`）。【实测】
+**还挡不住的**：绕过内核、直接改会话共享内存的程序（02-kernel.md 第 25 节）。所以这个开关管得住守规矩的和随手试一试的应用，不是对恶意应用的保护。
+
+**在应用里才发现的两个错误，都已改正：**
+
+1. DLL 原来用 `DeviceAccessInformation.CreateFromDeviceClass(VideoCapture)`。这个版本的 Windows 为 VideoCapture 查的是 `{E6327CAD-DCEC-4949-AE8A-991E976A79D2}`（音频输出设备的类），
+   不是相机。【静态】结果永远是“没有说过”，所以在 Windows 里选“否”对我们的源**没有作用**。【实测】现在按相机自己的类查询（`CreateFromDeviceClassId`），只有“允许”才算同意。
+2. 有 `webcam` 能力、但用户还没有同意的应用，可以不经过 DLL，直接打开 `\\.\PntCamera` 并开始取画面。【实测】现在由内核检查。
+
+用两个只差一项能力的测试包试过三条路——直接用设备、Media Foundation、MediaCapture：【实测】
+
+| 情况 | 直接用设备 | Media Foundation | MediaCapture |
+|---|---|---|---|
+| 没有 `webcam` 能力 | 错误 5 | 80070005 | 80070005 |
+| 有能力，还没有问过用户 | 错误 5 | 80070005 | Windows 弹出询问 |
+| 用户选了“否” | 错误 5 | 80070005 | 80070005 |
+| 设置里打开 | —— | —— | 有画面（XAML 的 `CaptureElement`） |
+| 预览中改为不允许 | —— | —— | `Failed` 事件 80070005，Android 的相机关闭 |
+
+“相机+”另外试过：总开关关闭、只关它自己的开关，都是 80070005，相机没有打开。
+“——”是没有单独试的格子。内核测试 `camera` 对“直接用设备”另外覆盖了：没有能力、没有问过、将要询问、否、总开关关闭、允许，取画面途中改为不允许，以及 `AllowCamera`。
+
+## 5. 相机什么时候关闭【实测】
+
+| 事件 | 结果 |
+|---|---|
+| 程序停止取画面 | 立即关闭 |
+| 按 Home 离开应用（预览中） | 3 秒后检查时已关闭 |
+| App 退到后台 | 2 秒内关闭；回到前台后继续 |
+| 程序被杀 | 1 秒内关闭 |
+| 程序还开着流，但不再取画面 | 1.5 秒后关闭，再取时重新打开 |
+
+画面不写入日志或任何文件；只有应用自己存的照片。
+
+## 6. 画面的速度
+
+| 帧率范围（Camera2） | 每秒 |
+|---|---|
+| 7–30 | 约 4（8 秒 31 幅） |
+| 15–30（现在用的） | 约 20 |
+
+“相机+”在屏幕上画出 299 幅 / 15.1 秒，即每秒 19.8；不经过应用、直接用 Media Foundation 读，同样约 19.7。【实测】所以应用没有丢画面。
+**每秒 20 幅的限制来自哪里，还不知道**：可能是虚拟摄像头自己。光线足够时要求固定 30 幅是以后的一步。
+
+## 7. “相机+”（`apps/camera`）
+
+系统自带的相机应用是商店应用，没有许可证，打不开。所以自己写了一个，用 `apps/common` 的工具包：程序 75 KB。
+
+- 画面用 `MediaFrameReader` 取，自己转向、缩小一半、画到 `WriteableBitmap`。照片就是下一幅完整的画面，所以拍照时预览不停。
+- 照片存为 JPEG，在 `C:\Data\Users\Public\Pictures\Camera Roll`（由 `KnownFolders.CameraRoll` 给出，已在盘上核对）。【实测】
+- **照片的大小就是视频流的大小**（最大 1920x1440），不是传感器的全尺寸。
+- 方向：后摄照片转 传感器角度 + 手持角度，前摄转 传感器角度 − 手持角度；预览按传感器角度，前摄镜像，照片不镜像。
+  两个摄像头、四个手持方向，由照片四角的颜色核对了其中 7 种，都正确（前摄直立时另由截图核对）。【实测】VM 没有重力传感器，手持角度是测试包写进去的；**Android 传感器这一段没有试过**。
+- 离开画面就还回相机；拒绝、被别的程序占用、没有相机时有各自的提示；拒绝后不保留最后一幅画面。
+
+两处教训：应用里 `CreateFile2` 不能打开任何设备（错误 4252），要用 `CreateFileW`；不注意时程序会悄悄使用默认角度，在 VM 上看起来碰巧是对的。
+
+## 8. 内核里顺带改正的一处
+
+应用请求相机时，`RuntimeBroker.exe` 会查询一个**没有名字**的设备对象。内核原来按“没有条件的查询”返回了所有设备，RuntimeBroker 随后在 deviceaccess.dll 里访问空指针而结束，
+应用得到 800706BA。现在返回 INVALID_PARAMETER（`src/nt/pnp.cpp`），测试 `camera` 里有一行。【实测】
+
+## 9. 还没有做的
+
+| 事项 | 说明 |
+|---|---|
+| 真手机 | 第 1 至 8 节的结果全部来自 VM |
+| MediaCapture 的默认设置 | 默认是声音加画面；没有麦克风设备时失败，要明确写 `StreamingCaptureMode.Video`。等声音的部分有了麦克风再看 |
+| ARM32 应用 | DLL 能构建，没有运行过 |
+| CameraCaptureUI、直接使用 MFCaptureEngine | 没有试过 |
+| 录像、全尺寸照片、固定 30 幅 | 以后 |
+| 测试包的一次异常 | 测试包直接用 Media Foundation 失败之后切到后台，5 秒后被系统结束（没有及时完成挂起）。预览后离开则正常挂起。【推断】是测试包自己没有收尾；没有查清 |
+
+## 在合并后的 App 里实测（2026-12-27，VM）
+- 用 0.6 启动过的磁盘上 `EnableFrameServerMode` 为 1（没有相机的内核也会让 Windows 写入它），相机报 80070003；内核改为每次会话在读完日志后写 0，之后正常。【实测】
+- 拒绝 Android 权限：程序得到 80070005，相机没有打开。拒绝两次后 Android 不再询问，App 弹出说明并可打开设置页；在那里允许后回来重试即可，Windows 不需要重启。【实测】
+- 按 Windows 键、Android 主屏幕键、关闭屏幕：相机关闭；回到 App 后预览继续。【实测】
+- “相机+”配上 `POCKETNT_CAMERA=pattern`（测试用的画面）、从 shell 启动时，回答“是”以后显示“相机无法工作：80004005”，每次都这样；内核没有收到开始取画面的请求，也没有拒绝什么。【实测】
+  同样的画面，两个不在应用容器里的测试程序（Media Foundation，1280x960、1280x720、640x480；MediaCapture 拍照）都正常，所以不是尺寸或画面源的问题。在应用里用 Android 的相机正常。原因见第 10 节：那块盘的 FrameServer 运行过，这一块没有。
+- 从 shell 用 `launch.exe app://…` 打开相机应用返回 0 但没有启动，触摸应用列表可以；原因未查。【实测】
+
+## 10. 80004005：Windows 没有登记相机的画面来源（0.7 的故障，0.7.1 修复）
+
+在一台真手机（Android 17）上装 0.7，“相机+”显示 `The camera does not work: 80004005`。和手机、相机、Android 版本都无关，VM 里两种方式都重现了同样的画面。【实测，2026-12-27】修复以后还没有在那台手机上确认。
+
+- 应用取预览要用 `MediaCapture.FrameSources`。它只列出 `HKLM\SOFTWARE\Microsoft\Windows Media Foundation\FrameServer\SensorGroups` 里有的相机；没有时集合是空的，“相机+”把它报成 E_FAIL。【实测】
+- 这份登记只由服务 FrameServer 在启动时写（`MFInitializeSensorGroupStore` 等，mfsensorgroup.dll）。它是按需服务，由第一个经过它使用相机的程序经 RPC 触发；
+  而我们让相机不经过它（`EnableFrameServerMode` = 0，第 3 节），所以在新磁盘或从 0.6 更新来的磁盘上它一次都没有运行过。以前测试用的盘上它碰巧运行过，所以没有发现。【实测 + 静态】
+- 登记的编号由设备名算出，两个相机总是 `C1A4EA30…`（后）和 `7DC37F0F…`（前）；在 VM 之间相同。登记留在注册表里，只需要做一次。【实测】
+
+修复：
+- `setup.exe` 1.3.3（服务 W10MApps，每次“开始屏幕就绪”时运行）比较“现有的相机”和这份登记，缺少时启动 FrameServer 一次。实测 0.2 秒登记好两个相机，服务随后自己停止，不长期占进程名额。没有启动成（例如进程名额用完）时稍后再试六次，下次开机也会再试。
+- “相机+” 1.0.5：登记还没有时显示“Windows 正在准备相机……”，每秒再试，最多 25 秒，登记好后自动出现画面；其他错误在错误码后写出是哪一步（1 MediaCapture，2 读取器，3 开始，4 以后），日志里也有。
+- `Camera.kt`：Android 的相机服务重启的瞬间，`openCamera` 抛出 IllegalArgumentException，整个 App 退出；现在和其他失败一样稍后再试。
+- 重现方法：删掉上面两个登记和值 `SGCH`，再打开“相机+”。

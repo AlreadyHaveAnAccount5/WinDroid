@@ -1,0 +1,36 @@
+# Changelog
+
+Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
+
+## 0.7.3
+
+- The app can be built without Windows files. Such a build starts a Windows that is installed already, or asks for a pack
+  (`windows.w10p`) that you made yourself.
+- The source is a repository now, with a licence (GPL-3.0), documentation in English, and builds by GitHub Actions.
+- Releases are signed with the project's own key. Android accepts it as an update of the earlier versions.
+
+## 0.7.2
+
+- The project is called WinDroid, and has a new icon. Files and settings of Windows stay.
+
+## 0.7.1
+
+- **Camera+** no longer fails with 80004005 on a new or updated installation: the cameras are now entered in Windows' list by its own
+  service, once, when they are missing there.
+- Camera+ waits while the cameras are being set up, and names the step at which an error happened.
+- The app no longer ends when Android's camera service restarts.
+
+## 0.7
+
+- Sound, camera, battery, time zone.
+- Six apps of the project's own: Calculator+, Photos+, Notes+, Clock+, Camera+, Browser+.
+- System apps whose installation was cut off come back at the next start.
+- Turning Windows off from the notification.
+- Apps cannot change `C:\Windows` and `C:\Programs`.
+- Processor features are reported as the phone has them.
+
+## 0.6 and before
+
+- 0.6.1: the guide for Android's child process limit.
+- 0.6: packs that unpack in seconds, Windows' folders in Android's Files app, no drive Z: any more.
+- Earlier: from `cmd.exe` over services, the compositor and the setup wizard to Start and the first apps; ARM32 programs.

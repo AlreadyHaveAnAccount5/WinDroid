@@ -1,0 +1,157 @@
+//! Android's YUV_420_888: three planes, of which the second and third may lie in each other in either order, or apart.
+//! Rows may have a gap at the end, but the last one need not have it: nothing is read beyond the last sample.
+
+/// Which values are black and white: 0 and 255, as Android's cameras mostly have it, or 16 and 235, as Windows wants it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Range {
+    Full,
+    Limited,
+}
+
+pub struct Planes<'a> {
+    width: usize,
+    height: usize,
+    y: &'a [u8],
+    u: &'a [u8],
+    v: &'a [u8],
+    y_row: usize,
+    uv_row: usize,
+    uv_step: usize,
+    range: Range,
+}
+
+impl<'a> Planes<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(width: i32, height: i32, y: &'a [u8], u: &'a [u8], v: &'a [u8], y_row: i32, uv_row: i32, uv_step: i32, range: Range) -> Option<Planes<'a>> {
+        let size = |n: i32| usize::try_from(n).ok().filter(|n| (2..=16384).contains(n) && n % 2 == 0);
+        let row = |n: i32| usize::try_from(n).ok().filter(|n| *n <= 65536);
+        let (width, height, y_row, uv_row) = (size(width)?, size(height)?, row(y_row)?, row(uv_row)?);
+        let uv_step = usize::try_from(uv_step).ok().filter(|n| *n == 1 || *n == 2)?;
+        let uv_used = (width / 2 - 1) * uv_step + 1;
+        let whole = y_row >= width && uv_row >= uv_used && y.len() >= y_row * (height - 1) + width && u.len().min(v.len()) >= uv_row * (height / 2 - 1) + uv_used;
+        whole.then_some(Planes { width, height, y, u, v, y_row, uv_row, uv_step, range })
+    }
+
+    /// As NV12 without gaps, in the limited range. `to` has width * height * 3 / 2 bytes.
+    pub fn copy(&self, to: &mut [u8]) {
+        let (light, colour) = to.split_at_mut(self.width * self.height);
+        for (row, to) in light.chunks_exact_mut(self.width).enumerate() {
+            let from = &self.y[row * self.y_row..][..self.width];
+            match self.range {
+                Range::Limited => to.copy_from_slice(from),
+                Range::Full => to.iter_mut().zip(from).for_each(|(t, f)| *t = light_limited(*f)),
+            }
+        }
+        for (row, to) in colour.chunks_exact_mut(self.width).enumerate() {
+            let used = (self.width / 2 - 1) * self.uv_step + 1;
+            let (u, v) = (&self.u[row * self.uv_row..][..used], &self.v[row * self.uv_row..][..used]);
+            let limited = self.range == Range::Limited;
+            // Each of the four cases by itself, so that the compiler makes good loops of them.
+            match (self.uv_step, limited) {
+                (1, true) => to.chunks_exact_mut(2).zip(u).zip(v).for_each(|((t, u), v)| (t[0], t[1]) = (*u, *v)),
+                (1, false) => to.chunks_exact_mut(2).zip(u).zip(v).for_each(|((t, u), v)| (t[0], t[1]) = (colour_limited(*u), colour_limited(*v))),
+                (_, limited) => {
+                    let n = self.width / 2 - 1;
+                    let (most, last) = to.split_at_mut(n * 2);
+                    let pairs = most.chunks_exact_mut(2).zip(u.chunks_exact(2)).zip(v.chunks_exact(2));
+                    if limited {
+                        pairs.for_each(|((t, u), v)| (t[0], t[1]) = (u[0], v[0]));
+                        (last[0], last[1]) = (u[n * 2], v[n * 2]);
+                    } else {
+                        pairs.for_each(|((t, u), v)| (t[0], t[1]) = (colour_limited(u[0]), colour_limited(v[0])));
+                        (last[0], last[1]) = (colour_limited(u[n * 2]), colour_limited(v[n * 2]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn light_limited(v: u8) -> u8 {
+    (16 + ((v as u16 * 220 + 128) >> 8)) as u8
+}
+fn colour_limited(v: u8) -> u8 {
+    ((v as u16 * 225 + 31 * 128 + 128) >> 8) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!([0, 128, 255].map(light_limited), [16, 126, 235]);
+        assert_eq!([0, 128, 255].map(colour_limited), [16, 128, 240]);
+        assert!((1..=255).all(|v| light_limited(v) >= light_limited(v - 1) && colour_limited(v) >= colour_limited(v - 1)));
+    }
+
+    /// The same picture in every layout that Android may choose gives the same NV12, and nothing behind the last sample is read.
+    #[test]
+    fn layouts() {
+        let (w, h) = (70usize, 6usize);
+        let light = |x: usize, y: usize| (x * 3 + y * 7) as u8;
+        let u = |x: usize, y: usize| (x + y * 11) as u8;
+        let v = |x: usize, y: usize| (200 - x - y * 5) as u8;
+        let mut want = vec![0u8; w * h * 3 / 2];
+        for y in 0..h {
+            for x in 0..w {
+                want[y * w + x] = light(x, y);
+            }
+        }
+        for y in 0..h / 2 {
+            for x in 0..w / 2 {
+                want[w * h + y * w + 2 * x] = u(x, y);
+                want[w * h + y * w + 2 * x + 1] = v(x, y);
+            }
+        }
+        for gap in [0, 10] {
+            let row = w + gap;
+            let mut ys = vec![0xEE; row * (h - 1) + w];
+            for y in 0..h {
+                for x in 0..w {
+                    ys[y * row + x] = light(x, y);
+                }
+            }
+            // apart, U before V in one, V before U in one
+            let half = w / 2 + gap;
+            let (mut us, mut vs) = (vec![0xEE; half * (h / 2 - 1) + w / 2], vec![0xEE; half * (h / 2 - 1) + w / 2]);
+            let (mut uv, mut vu) = (vec![0xEE; row * (h / 2 - 1) + w], vec![0xEE; row * (h / 2 - 1) + w]);
+            for y in 0..h / 2 {
+                for x in 0..w / 2 {
+                    (us[y * half + x], vs[y * half + x]) = (u(x, y), v(x, y));
+                    (uv[y * row + 2 * x], uv[y * row + 2 * x + 1]) = (u(x, y), v(x, y));
+                    (vu[y * row + 2 * x], vu[y * row + 2 * x + 1]) = (v(x, y), u(x, y));
+                }
+            }
+            let n = uv.len();
+            for (u, v, r, s) in [(&us[..], &vs[..], half, 1), (&uv[..n - 1], &uv[1..], row, 2), (&vu[1..], &vu[..n - 1], row, 2)] {
+                let mut got = vec![0u8; want.len()];
+                Planes::new(w as i32, h as i32, &ys, u, v, row as i32, r as i32, s, Range::Limited).unwrap().copy(&mut got);
+                assert_eq!(got, want);
+                Planes::new(w as i32, h as i32, &ys, u, v, row as i32, r as i32, s, Range::Full).unwrap().copy(&mut got);
+                let limited: Vec<u8> = want.iter().enumerate().map(|(i, b)| if i < w * h { light_limited(*b) } else { colour_limited(*b) }).collect();
+                assert_eq!(got, limited);
+                // one byte less than it takes
+                assert!(Planes::new(w as i32, h as i32, &ys, &u[..r * (h / 2 - 1) + (w / 2 - 1) * s as usize], v, row as i32, r as i32, s, Range::Full).is_none());
+                assert!(Planes::new(w as i32, h as i32, &ys[1..], u, v, row as i32, r as i32, s, Range::Full).is_none());
+            }
+        }
+        assert!(Planes::new(0, 2, &[0; 64], &[0; 64], &[0; 64], 8, 8, 1, Range::Full).is_none());
+        assert!(Planes::new(-2, 2, &[0; 64], &[0; 64], &[0; 64], 8, 8, 1, Range::Full).is_none());
+    }
+
+    #[test]
+    #[ignore = "how long a picture takes; with --release"]
+    fn pace() {
+        let (w, h) = (1920, 1440);
+        let (y, uv) = (vec![100u8; w * h], vec![90u8; w * h / 2]);
+        let mut to = vec![0u8; w * h * 3 / 2];
+        for range in [Range::Limited, Range::Full] {
+            let t = std::time::Instant::now();
+            for _ in 0..100 {
+                Planes::new(w as i32, h as i32, &y, &uv[..w * h / 2 - 1], &uv[1..], w as i32, w as i32, 2, range).unwrap().copy(&mut to);
+            }
+            println!("{} us for a picture", t.elapsed().as_micros() / 100);
+        }
+    }
+}

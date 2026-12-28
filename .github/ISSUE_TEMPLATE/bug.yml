@@ -1,0 +1,51 @@
+name: Bug report
+description: Something fails, hangs or crashes.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read the [known issues](https://github.com/WindySha/WinDroid/blob/main/KNOWN-ISSUES.md) first. Apps from Microsoft's Store do not
+        open; that is known and stays so. Do not post files of Windows or links to them.
+  - type: input
+    id: version
+    attributes:
+      label: WinDroid version
+      placeholder: "0.7.3"
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone, processor, Android version
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it goes wrong
+      options:
+        - Choosing or unpacking the pack
+        - The start of Windows
+        - The setup wizard
+        - Start and the shell
+        - An app of Windows or of this project
+        - An app that I installed
+        - Sound, camera or network
+        - An update of WinDroid
+        - Building
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you saw, what you expected. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Log (top right in the app) → Copy, after the problem and before the next start. It can hold names of files and apps; look through it first.
+      render: text

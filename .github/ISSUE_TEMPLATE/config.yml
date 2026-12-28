@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Known issues
+    url: https://github.com/WindySha/WinDroid/blob/main/KNOWN-ISSUES.md
+    about: "Store apps that do not open, sound after the first setup, Android's child process limit: look here first."

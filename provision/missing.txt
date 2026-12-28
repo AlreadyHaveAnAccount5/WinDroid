@@ -1,0 +1,6 @@
+# Packages that Windows itself refuses here with 0x800B010A: their catalogue is signed with a certificate whose root the
+# phone does not know. See docs/research/06-provisioning.md. Nothing is done about it.
+906BEEDA-B7E6-4DDC-BA8D-AD5031223EF9
+Microsoft.DevicesFlow
+Microsoft.MicrosoftEdge
+Microsoft.PrintDialog
