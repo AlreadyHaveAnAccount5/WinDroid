@@ -6,7 +6,7 @@
 
 <p align="center">
   在普通的安卓应用里，直接运行未经改动的 Windows 10 Mobile。<br>
-  不需要 root，不用虚拟机，不模拟处理器。
+  不需要 root，不用虚拟机，ARM64 代码直接在处理器上运行。
 </p>
 
 <p align="center">
@@ -42,9 +42,9 @@ WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.1
 | --- | --- | --- |
 | <img src="assets/start.jpg" alt="带磁贴的开始屏幕" width="240"> | <img src="assets/apps.jpg" alt="所有应用的列表" width="240"> | <img src="assets/settings.jpg" alt="Windows 的设置" width="240"> |
 
-| 文件资源管理器 | 相机+ | 计算器+ |
+| 文件资源管理器 | 照片+ | 计算器+ |
 | --- | --- | --- |
-| <img src="assets/explorer.jpg" alt="文件资源管理器" width="240"> | <img src="assets/camera.jpg" alt="本项目的相机应用" width="240"> | <img src="assets/calculator.jpg" alt="本项目的计算器" width="240"> |
+| <img src="assets/explorer.jpg" alt="文件资源管理器" width="240"> | <img src="assets/photos.jpg" alt="本项目的照片应用" width="240"> | <img src="assets/calculator.jpg" alt="本项目的计算器" width="240"> |
 
 ## 能用什么
 

@@ -34,6 +34,9 @@ State of 0.7.3. "Tested" means virtual machines with Android 12 and 16 unless a 
   (such as `ms-cortana:`) can be missing.
 - Our own apps need Windows' **developer mode**, which WinDroid turns on once, after Windows' own apps are installed. If you turn it
   off in Settings, they do not open until it is on again.
+- Settings → System → About → More info shows meaningless characters for MEID and IMEI: there is no modem to ask.
+- File Explorer lists the marks of downloaded or shared files (`….jpg:Zone.Identifier`) as files of their own.
+- Browser+ is as old as this Windows: on new pages small icons can be grey squares.
 - SmartScreen of this Windows sends the addresses of opened web pages to Microsoft and has no switch.
 - Every installation has the same machine identity and the same boot key for its account database.
 

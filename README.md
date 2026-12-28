@@ -6,7 +6,7 @@
 
 <p align="center">
   Run unmodified Windows 10 Mobile natively on Android, inside an ordinary app.<br>
-  No root. No virtual machine. No CPU emulation.
+  No root. No virtual machine. ARM64 code runs natively.
 </p>
 
 <p align="center">
@@ -43,9 +43,9 @@ calls from inside the app's sandbox.
 | --- | --- | --- |
 | <img src="assets/start.jpg" alt="Start with its tiles" width="240"> | <img src="assets/apps.jpg" alt="The list of all apps" width="240"> | <img src="assets/settings.jpg" alt="Windows' Settings" width="240"> |
 
-| File Explorer | Camera+ | Calculator+ |
+| File Explorer | Photos+ | Calculator+ |
 | --- | --- | --- |
-| <img src="assets/explorer.jpg" alt="File Explorer" width="240"> | <img src="assets/camera.jpg" alt="The camera app of this project" width="240"> | <img src="assets/calculator.jpg" alt="The calculator of this project" width="240"> |
+| <img src="assets/explorer.jpg" alt="File Explorer" width="240"> | <img src="assets/photos.jpg" alt="The photo app of this project" width="240"> | <img src="assets/calculator.jpg" alt="The calculator of this project" width="240"> |
 
 ## What works
 
