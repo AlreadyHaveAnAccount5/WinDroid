@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * On each cold start, if [autoUpdateEnabled] is on and at least [CHECK_INTERVAL_MS] (12 hours) has
  * elapsed since the last check (or an unfinished download is pending), checks GitHub Releases
- * (`app-latest/update.json`) via [GitHubMirrors] (honoring the user's selected mirror), downloads
+ * (`app-latest/update.json`) via [GitHubMirrors] (which finds the fastest mirror), downloads
  * and verifies the APK (SHA-256 + package name + version + signing certificate/lineage), and
  * prompts the user to install it with its release notes.
  *

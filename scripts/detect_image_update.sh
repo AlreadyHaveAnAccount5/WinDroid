@@ -85,7 +85,7 @@ if [[ "$NEEDS_IMAGE" == "true" && -n "$CURRENT_TAG" ]]; then
 elif [[ -n "$PREV_IMAGE_TAG" ]]; then
   IMAGE_TAG="$PREV_IMAGE_TAG"
 else
-  APP_VER="$(sed -nE 's/^val appVersion = .*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+  APP_VER="$(sed -nE 's/^val appVersion = .*"([0-9]+\.[0-9]+\.[0-9]+)[^"]*".*/\1/p' app/build.gradle.kts | head -n1)"
   IMAGE_TAG="${CURRENT_TAG:-v${APP_VER:-0.0.0}}"
 fi
 

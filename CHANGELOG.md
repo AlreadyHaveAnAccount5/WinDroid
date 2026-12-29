@@ -2,6 +2,13 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.8
+
+- **New look** for the app's own pages, light by day and dark by night as Android is set: Settings, the download, "Windows is off", errors, and the page about Android's process limit. The Menu button is a small round one, beside Windows where the screen has room for it.
+- **Settings**: "Download & update" and "Import local image file" act at once, without a page in between. A running Windows is shut down in order first, after a question. A file that is no Windows image is refused before anything is stopped.
+- **Downloads** find the fastest mirror by themselves; the setting for it is gone, and an earlier choice no longer counts. The page shows the time that is left, and a download can be cancelled and resumed later.
+- Coming back from Settings no longer starts a Windows that was turned off.
+
 ## 0.7.7
 
 - **Settings menu & launcher shortcut**: long-press the WinDroid launcher icon (patterned after iDroid) or tap the top-right **Menu** button (replacing the old Log button) to open Settings with live log viewer, app version & update controls, download mirror selector, Windows image info, GPU toggle, and shutdown.

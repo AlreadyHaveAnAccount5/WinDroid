@@ -2,17 +2,18 @@ package run.w10m.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
+import android.text.TextUtils
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.view.Gravity
@@ -21,870 +22,641 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.widget.Button
-import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.File
 
 /**
- * Settings and Menu hub, opened either from the launcher icon's long-press shortcut
- * (`res/xml/shortcuts.xml`, patterned after `tiann/iDroid`) or from the in-app Menu button.
- *
- * Hosts: App version & self-update controls, GitHub download mirror selector, Windows image
- * & APK overlay info, live log viewer, GPU toggle, and shutdown.
+ * The app's settings, opened from the launcher icon's long-press shortcut (`res/xml/shortcuts.xml`, patterned after
+ * `tiann/iDroid`) or by the menu button over Windows: how Windows is, its image, the app's own updates, drawing by the GPU,
+ * and the logs on a page of their own.
  */
 class SettingsActivity : Activity() {
-    private enum class Page { MAIN, LOGS }
     private enum class LogSource { KERNEL, UNPACK, PREVIOUS }
 
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var look: Look
+    private val main = Handler(Looper.getMainLooper())
 
-    private var page = Page.MAIN
+    private var logs = false
     private var logSource = LogSource.KERNEL
+    private var detailed = false
 
-    private lateinit var root: LinearLayout
-    private lateinit var headerTitle: TextView
-    private lateinit var headerAction: TextView
-    private lateinit var mainScroll: ScrollView
-    private lateinit var logsContainer: LinearLayout
+    private lateinit var title: TextView
+    private lateinit var copy: View
+    private lateinit var settingsPage: ScrollView
+    private lateinit var logsPage: LinearLayout
 
-    // Update card views
-    private lateinit var updateStatusText: TextView
-    private lateinit var updateSubText: TextView
-    private lateinit var updateProgress: ProgressBar
-    private lateinit var updateNotesView: TextView
-    private lateinit var updatePrimaryBtn: Button
-    private lateinit var updateSecondaryBtn: Button
+    // How Windows is
+    private lateinit var stateDot: View
+    private lateinit var stateText: TextView
+    private lateinit var power: Button
 
-    // Mirror card views
-    private lateinit var mirrorValueView: TextView
+    // Its image
+    private lateinit var imageVersion: TextView
+    private lateinit var imageChip: TextView
+    private lateinit var imageHint: TextView
+    private lateinit var imageBar: ProgressBar
+    private lateinit var imageDownload: Button
+    private lateinit var imagePick: Button
+    private lateinit var imageDetails: LinearLayout
+    private lateinit var imageDetailsArrow: ImageView
 
-    // Image card views
-    private lateinit var imageTargetView: TextView
-    private lateinit var imageInstalledView: TextView
-    private lateinit var imageShaRow: LinearLayout
-    private lateinit var imageShaView: TextView
-    private lateinit var imageStatusView: TextView
-    private lateinit var imageOverlayView: TextView
-    private lateinit var imageActionBtn: Button
+    // The app's updates
+    private lateinit var updateText: TextView
+    private lateinit var updateCheck: Button
+    private lateinit var updateMore: LinearLayout
+    private lateinit var updateBar: ProgressBar
+    private lateinit var updateNotes: TextView
+    private lateinit var updateGo: Button
 
-    // Tools card views
-    private lateinit var logsSummaryView: TextView
-    private lateinit var gpuRow: LinearLayout
-    private lateinit var gpuSwitch: Switch
-    private lateinit var turnOffRow: LinearLayout
+    // The rest
+    private lateinit var gpuRow: View
+    private lateinit var logsAbout: TextView
 
-    // Logs subpage views
-    private lateinit var tabKernel: TextView
-    private lateinit var tabUnpack: TextView
-    private lateinit var tabPrev: TextView
+    // The page of the logs
+    private lateinit var tabs: Map<LogSource, TextView>
     private lateinit var logScroll: ScrollView
-    private lateinit var logTextView: TextView
+    private lateinit var logText: TextView
 
-    private val updateListener: (AppUpdater.State) -> Unit = { state ->
-        if (!isDestroyed) renderUpdateState(state)
-    }
-
-    private val logRefresher = object : Runnable {
+    private val onUpdate: (AppUpdater.State) -> Unit = { if (!isDestroyed) showUpdate(it) }
+    private val onSession: (Session.State) -> Unit = { if (!isDestroyed) showWindows() }
+    private val refreshLog = object : Runnable {
         override fun run() {
-            if (isDestroyed || page != Page.LOGS) return
-            updateLogContent()
-            mainHandler.postDelayed(this, 1000L)
+            showLog()
+            main.postDelayed(this, 1000)
         }
     }
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun dp(n: Int) = look.dp(n)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         session = Session.get(this)
         updater = AppUpdater.get(this)
         updater.onAppStart()
+        look = Look(this)
 
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG_DARK)
+        settingsPage = settingsPage()
+        logsPage = logsPage()
+        val header = header()
+        val root = look.column().apply {
+            background = look.page()
+            addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(settingsPage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(logsPage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                header.setPadding(bars.left + dp(8), bars.top + dp(6), bars.right + dp(8), dp(6))
+                settingsPage.setPadding(bars.left, 0, bars.right, bars.bottom)
+                logsPage.setPadding(bars.left, 0, bars.right, bars.bottom)
+                insets
+            }
         }
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
-            insets
-        }
-
-        root.addView(buildHeader())
-        mainScroll = buildMainPage()
-        logsContainer = buildLogsPage()
-        root.addView(mainScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        root.addView(logsContainer, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
+        Look.bars(this)
+        if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
+        show(logs = if (savedInstanceState != null) savedInstanceState.getBoolean(LOGS) else intent.getStringExtra(PAGE) == LOGS)
+    }
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::handleBack)
-        }
-
-        showPage(Page.MAIN)
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putBoolean(LOGS, logs)
     }
 
     override fun onResume() {
         super.onResume()
         updater.settingsInFront = true
         updater.onActivityResumed(this)
-        updater.addListener(updateListener)
-        refreshDynamicInfo()
-        if (page == Page.LOGS) startLogRefresh()
+        updater.addListener(onUpdate)
+        session.watch(onSession)
+        if (logs) main.post(refreshLog)
     }
 
     override fun onPause() {
-        updater.removeListener(updateListener)
+        session.unwatch(onSession)
+        updater.removeListener(onUpdate)
         updater.settingsInFront = false
         updater.onActivityPaused(this)
-        stopLogRefresh()
+        main.removeCallbacks(refreshLog)
+        if (intent.getBooleanExtra(FROM_WINDOWS, false) && (session.state == Session.State.Off || session.state == Session.State.Closing)) session.stayOff = true
         super.onPause()
     }
 
     override fun onDestroy() {
         updater.onActivityDestroyed(this)
-        stopLogRefresh()
         super.onDestroy()
     }
 
-    private fun handleBack() {
-        if (page == Page.LOGS) {
-            showPage(Page.MAIN)
-        } else {
-            finish()
-        }
-    }
+    /** The logs are a page behind the settings, unless they were asked for from elsewhere. */
+    private fun back() = if (logs && intent.getStringExtra(PAGE) != LOGS) show(logs = false) else finish()
 
     @Deprecated("Only called before Android 13")
-    override fun onBackPressed() = handleBack()
+    override fun onBackPressed() = back()
 
-    private fun showPage(target: Page) {
-        page = target
-        mainScroll.visibility = if (target == Page.MAIN) View.VISIBLE else View.GONE
-        logsContainer.visibility = if (target == Page.LOGS) View.VISIBLE else View.GONE
-        if (target == Page.MAIN) {
-            headerTitle.setText(R.string.settings_title)
-            headerAction.visibility = View.GONE
-            stopLogRefresh()
-            refreshDynamicInfo()
+    private fun show(logs: Boolean) {
+        this.logs = logs
+        settingsPage.visibility = if (logs) View.GONE else View.VISIBLE
+        logsPage.visibility = if (logs) View.VISIBLE else View.GONE
+        copy.visibility = if (logs) View.VISIBLE else View.INVISIBLE
+        title.setText(if (logs) R.string.log else R.string.settings_title)
+        main.removeCallbacks(refreshLog)
+        if (logs) {
+            chooseLog()
+            main.postDelayed(refreshLog, 1000)
         } else {
-            headerTitle.setText(R.string.log)
-            headerAction.setText(R.string.copy)
-            headerAction.visibility = View.VISIBLE
-            selectDefaultLogSource()
-            startLogRefresh()
+            showLogSizes()
         }
     }
 
-    private fun buildHeader(): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(CARD_BG)
-            setPadding(dp(8), dp(10), dp(12), dp(10))
-        }
-        val backBtn = TextView(this).apply {
-            text = "←"
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(4), dp(16), dp(4))
-            setOnClickListener { handleBack() }
-        }
-        headerTitle = TextView(this).apply {
-            textSize = 19f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
-        }
-        headerAction = TextView(this).apply {
-            textSize = 14f
-            setTextColor(ACCENT)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            visibility = View.GONE
-            setOnClickListener { copyCurrentLog() }
-        }
-        bar.addView(backBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        bar.addView(headerTitle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        bar.addView(headerAction, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        return bar
+    /** To the page that shows how far Windows is, or Windows. */
+    private fun openWindows() {
+        session.stayOff = false
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        finish()
     }
 
-    private fun buildMainPage(): ScrollView {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(28))
+    // ── What the page is made of ────────────────────────────────────────────
+
+    private fun header() = look.row().apply {
+        addView(look.iconButton(R.drawable.ic_back, R.string.back, ::back))
+        title = look.text(20f, medium = true)
+        addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        copy = look.iconButton(R.drawable.ic_copy, R.string.copy, ::copyLog)
+        addView(copy)
+    }
+
+    private fun settingsPage(): ScrollView {
+        val body = look.column().apply {
+            setPadding(dp(16), dp(6), dp(16), dp(28))
+            addView(windowsCard())
+            heading(R.string.settings_section_image)
+            addView(imageCard())
+            heading(R.string.settings_section_update)
+            addView(updateCard())
+            heading(R.string.settings_section_tools)
+            addView(toolsCard())
         }
-
-        // 1. App Version & Self-Update card
-        body.addView(sectionHeader(R.string.settings_section_update))
-        body.addView(buildUpdateCard())
-
-        // 2. Download Mirror card
-        body.addView(sectionHeader(R.string.settings_section_mirror))
-        body.addView(buildMirrorCard())
-
-        // 3. Windows Image Info card
-        body.addView(sectionHeader(R.string.settings_section_image))
-        body.addView(buildImageCard())
-
-        // 4. Logs & System card
-        body.addView(sectionHeader(R.string.settings_section_tools))
-        body.addView(buildToolsCard())
-
-        return ScrollView(this).apply { addView(body) }
-    }
-
-    private fun sectionHeader(resId: Int): TextView = TextView(this).apply {
-        setText(resId)
-        textSize = 13f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(ACCENT)
-        setPadding(dp(4), dp(16), dp(4), dp(6))
-    }
-
-    private fun card(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            setColor(CARD_BG)
-            cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), CARD_STROKE)
-        }
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-    }
-
-    private fun divider(): View = View(this).apply {
-        setBackgroundColor(CARD_STROKE)
-        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply {
-            topMargin = dp(10)
-            bottomMargin = dp(10)
+        return ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(body)
         }
     }
 
-    private fun buildUpdateCard(): View {
-        val c = card()
-        val versionLine = TextView(this).apply {
-            val base = getString(R.string.settings_version_format, updater.installedVersionName, updater.installedVersionCode)
-            text = if (BuildConfig.DEBUG) "$base · debug" else base
-            textSize = 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
+    private fun LinearLayout.heading(what: Int) = addView(
+        look.text(13f, R.color.text_soft, medium = true).apply {
+            setText(what)
+            isAccessibilityHeading = true
+            setPadding(dp(6), dp(22), dp(6), dp(8))
+        },
+    )
+
+    private fun LinearLayout.line(start: Int = 16) = addView(
+        View(context).apply { setBackgroundColor(look.color(R.color.line)) },
+        LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)).apply {
+            marginStart = dp(start)
+            marginEnd = dp(16)
+        },
+    )
+
+    private fun full(above: Int) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(above) }
+
+    private fun windowsCard() = look.row().apply {
+        background = look.gradient(R.color.hero_start, R.color.hero_end, Look.CARD, across = true)
+        setPadding(dp(16), dp(18), dp(16), dp(18))
+        addView(look.icon(R.drawable.ic_tiles, R.color.accent).apply {
+            background = look.shape(look.color(R.color.card), 16)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        stateDot = View(context)
+        stateText = look.text(13.5f, R.color.text_soft)
+        addView(look.column().apply {
+            addView(look.text(18f, medium = true).apply { setText(R.string.app_name) })
+            addView(look.row().apply {
+                addView(stateDot, LinearLayout.LayoutParams(dp(8), dp(8)))
+                addView(stateText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+            }, full(3))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(14) })
+        power = look.button(Look.Kind.MAIN, small = true)
+        addView(power, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+    }
+
+    private fun imageCard() = look.card().apply {
+        imageVersion = look.text(16f, medium = true)
+        imageChip = look.chip()
+        imageHint = look.text(13f, R.color.text_soft).apply { setLineSpacing(0f, 1.15f) }
+        imageBar = look.bar()
+        imageDownload = look.button(Look.Kind.MAIN).apply { setOnClickListener { askDownload() } }
+        imagePick = look.button(Look.Kind.TONAL).apply {
+            setText(R.string.pick)
+            setOnClickListener { pick() }
         }
-        updateStatusText = TextView(this).apply {
-            textSize = 14f
-            setTextColor(TEXT_PRIMARY)
-            setPadding(0, dp(6), 0, 0)
-        }
-        updateSubText = TextView(this).apply {
-            textSize = 12f
-            setTextColor(TEXT_SECONDARY)
-            setPadding(0, dp(3), 0, 0)
-        }
-        updateProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
-        }
-        updateNotesView = TextView(this).apply {
-            textSize = 12f
-            setTextColor(TEXT_PRIMARY)
-            background = GradientDrawable().apply {
-                setColor(0xFF101010.toInt())
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), CARD_STROKE)
+        addView(look.column().apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            addView(look.row().apply {
+                addView(imageVersion, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(imageChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+            })
+            addView(imageHint, full(6))
+            addView(imageBar, full(8))
+            addView(imageDownload, full(16))
+            addView(imagePick, full(10))
+        })
+        line()
+        imageDetailsArrow = look.icon(R.drawable.ic_down, R.color.text_soft)
+        addView(look.row().apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = look.ripple(null, 0)
+            addView(look.text(14f, R.color.text_soft).apply { setText(R.string.image_details) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(imageDetailsArrow, LinearLayout.LayoutParams(dp(20), dp(20)))
+            setOnClickListener {
+                detailed = !detailed
+                imageDetailsArrow.animate().rotation(if (detailed) 180f else 0f).setDuration(180)
+                showDetails()
             }
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            visibility = View.GONE
-        }
+        })
+        imageDetails = look.column().apply { setPadding(dp(16), 0, dp(16), dp(14)) }
+        addView(imageDetails)
+    }
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+    private fun updateCard() = look.card().apply {
+        updateCheck = look.button(Look.Kind.TONAL, small = true).apply { setOnClickListener { updater.checkNow() } }
+        val name = "${updater.installedVersionName} (${updater.installedVersionCode})${if (BuildConfig.DEBUG) " · debug" else ""}"
+        val (row, about) = look.entry(R.drawable.ic_update, R.string.app_name, "", updateCheck, null)
+        ((about.parent as LinearLayout).getChildAt(0) as TextView).text = getString(R.string.settings_version, name)
+        updateText = about
+        addView(row)
+
+        updateBar = look.bar()
+        updateNotes = look.text(13f, R.color.text_soft).apply {
+            background = look.shape(look.color(R.color.page_bottom), 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setLineSpacing(0f, 1.2f)
+            // The button below is to be seen without moving the page. A tap shows the rest.
+            maxLines = NOTES
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { maxLines = if (maxLines == NOTES) Int.MAX_VALUE else NOTES }
         }
-        updatePrimaryBtn = Button(this).apply {
-            isAllCaps = false
-            setText(R.string.update_action_check)
+        updateGo = look.button(Look.Kind.MAIN)
+        updateMore = look.column().apply {
+            setPadding(dp(16), 0, dp(16), dp(16))
+            addView(updateBar, full(0))
+            addView(updateNotes, full(6))
+            addView(updateGo, full(12))
         }
-        updateSecondaryBtn = Button(this).apply {
-            isAllCaps = false
-            setText(R.string.update_action_check)
-            visibility = View.GONE
+        addView(updateMore)
+        line(start = 68)
+        addView(look.switchRow(R.drawable.ic_auto, R.string.settings_auto_update, R.string.settings_auto_update_about, updater.autoUpdateEnabled) { on ->
+            updater.autoUpdateEnabled = on
+            if (on) updater.checkIfDue()
+        }.first)
+    }
+
+    private fun toolsCard() = look.card().apply {
+        gpuRow = look.column().apply {
+            addView(look.switchRow(R.drawable.ic_gpu, R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }.first)
+            line(start = 68)
         }
-        btnRow.addView(updatePrimaryBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        btnRow.addView(
-            updateSecondaryBtn,
-            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) },
+        addView(gpuRow)
+        val (row, about) = look.entry(R.drawable.ic_log, R.string.settings_view_logs, "", look.icon(R.drawable.ic_next, R.color.text_soft).apply {
+            minimumWidth = dp(20)
+            minimumHeight = dp(20)
+        }) { show(logs = true) }
+        logsAbout = about
+        addView(row)
+    }
+
+    // ── How it is ───────────────────────────────────────────────────────────
+
+    private fun showWindows() {
+        val s = session.state
+        val w = session.windows
+        val (says, dot) = when (s) {
+            Session.State.Running -> (if (session.settingUp) R.string.setting_up else R.string.running) to R.color.accent_mint
+            Session.State.Starting -> R.string.starting to R.color.accent
+            Session.State.Closing -> R.string.closing to R.color.warn
+            is Session.State.Unpacking -> s.work.title to R.color.accent
+            is Session.State.Failed -> R.string.failed to R.color.bad
+            is Session.State.Choose -> s.ask.title to R.color.warn
+            Session.State.Off, Session.State.Limited -> (if (w.lacksPack()) R.string.ask_install else R.string.off) to R.color.text_soft
+        }
+        stateText.setText(says)
+        stateDot.background = look.shape(look.color(dot), 4)
+        val off = s == Session.State.Off || s == Session.State.Limited || s is Session.State.Failed || s is Session.State.Choose
+        power.visibility = if (s == Session.State.Running || off && !w.lacksPack()) View.VISIBLE else View.GONE
+        if (off) {
+            look.dress(power, Look.Kind.MAIN).setText(R.string.start)
+            power.setOnClickListener {
+                // The card below says that there is a new image; who starts Windows here does not want it now.
+                if (w.hasImageUpdate()) session.skipImageUpdate() else session.start()
+                openWindows()
+            }
+        } else {
+            look.dress(power, Look.Kind.BAD).setText(R.string.turn_off)
+            power.setOnClickListener { askTurnOff() }
+        }
+        showImage(s)
+        gpuRow.visibility = if (w.gpuDriver()) View.VISIBLE else View.GONE
+    }
+
+    private fun showImage(s: Session.State) {
+        val w = session.windows
+        val there = w.packed || w.isImageInstalled()
+        val tag = w.installedImageTag()
+        imageVersion.text = when {
+            w.packed -> getString(R.string.image_installed_builtin)
+            !there -> getString(R.string.image_installed_none)
+            tag == null -> getString(R.string.image_installed_unknown)
+            tag.startsWith(Windows.LOCAL_TAG_PREFIX) -> getString(R.string.image_installed_local)
+            else -> getString(R.string.image_installed, tag)
+        }
+        val newer = w.hasImageUpdate(evenSkipped = true)
+        val coming = s as? Session.State.Unpacking
+        when {
+            coming != null -> look.chip(imageChip, Look.Kind.TONAL, R.string.image_status_busy)
+            !there -> imageChip.visibility = View.GONE
+            newer -> look.chip(imageChip, Look.Kind.WARN, R.string.image_status_update)
+            else -> look.chip(imageChip, Look.Kind.GOOD, R.string.image_status_ok)
+        }
+        val begun = w.downloaded()
+        imageHint.text = when {
+            coming != null -> listOfNotNull(getString(coming.work.title), coming.done?.let { "${(it * 100).toInt()}%" }, coming.pace).joinToString(" · ")
+            w.packed -> getString(R.string.image_hint_packed)
+            begun > 0 -> getString(R.string.image_hint_begun, w.imageTag, Formatter.formatShortFileSize(this, begun))
+            !there -> getString(R.string.image_hint_none, w.imageTag)
+            newer -> getString(R.string.image_hint_update, w.imageTag)
+            else -> getString(R.string.image_hint_ok)
+        }
+        imageBar.visibility = if (coming != null) View.VISIBLE else View.GONE
+        imageBar.isIndeterminate = coming?.done == null
+        imageBar.progress = ((coming?.done ?: 0f) * 1000).toInt()
+
+        // With Windows' files in the app a newer app brings them.
+        val may = !w.packed && w.unfit() == null
+        imageDownload.visibility = if (may && coming == null) View.VISIBLE else View.GONE
+        imageDownload.setText(if (there) R.string.download_update else R.string.download_image)
+        imagePick.visibility = if (may) View.VISIBLE else View.GONE
+        look.enable(imageDownload, session.canChangeImage)
+        look.enable(imagePick, session.canChangeImage)
+        showDetails()
+    }
+
+    private fun showDetails() {
+        imageDetails.visibility = if (detailed) View.VISIBLE else View.GONE
+        imageDetails.removeAllViews()
+        if (!detailed) return
+        val w = session.windows
+        fun detail(what: Int, value: String, tap: (() -> Unit)? = null) = imageDetails.addView(look.row().apply {
+            setPadding(0, dp(5), 0, dp(5))
+            addView(look.text(13f, R.color.text_soft).apply { setText(what) })
+            addView(look.text(13f).apply {
+                text = value
+                gravity = Gravity.END
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            if (tap != null) {
+                addView(look.icon(R.drawable.ic_copy, R.color.on_tonal), LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(6) })
+                setOnClickListener { tap() }
+            }
+        })
+        detail(R.string.image_target_label, "${w.imageTag} · ${w.imageAsset}")
+        w.installedImageSha256()?.let { sha -> detail(R.string.image_sha_label, "${sha.take(12)}…") { copied("SHA-256", sha) } }
+        val overlay = w.overlayInfo
+        detail(
+            R.string.image_overlay_label,
+            if (overlay.fileCount > 0) getString(R.string.image_overlay_summary, overlay.fileCount, Formatter.formatShortFileSize(this, overlay.totalBytes)) else getString(R.string.image_overlay_none),
         )
-
-        val autoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val autoLabel = TextView(this).apply {
-            setText(R.string.settings_auto_update)
-            textSize = 14f
-            setTextColor(TEXT_PRIMARY)
-        }
-        val autoSwitch = Switch(this).apply {
-            isChecked = updater.autoUpdateEnabled
-            setOnCheckedChangeListener { _, checked ->
-                updater.autoUpdateEnabled = checked
-                if (checked) updater.checkIfDue()
-            }
-        }
-        autoRow.addView(autoLabel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        autoRow.addView(autoSwitch, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-
-        c.addView(versionLine)
-        c.addView(updateStatusText)
-        c.addView(updateSubText)
-        c.addView(updateProgress, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        c.addView(updateNotesView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-        c.addView(btnRow)
-        c.addView(divider())
-        c.addView(autoRow)
-        return c
     }
 
-    private fun buildMirrorCard(): View {
-        val c = card()
-        mirrorValueView = TextView(this).apply {
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
-        }
-        val hintView = TextView(this).apply {
-            setText(R.string.mirror_summary_hint)
-            textSize = 12f
-            setTextColor(TEXT_SECONDARY)
-            setPadding(0, dp(4), 0, 0)
-        }
-        c.addView(mirrorValueView)
-        c.addView(hintView)
-        c.setOnClickListener { showMirrorDialog() }
-        return c
-    }
-
-    private fun buildImageCard(): View {
-        val c = card()
-        val (targetRow, targetVal) = keyValueRow(R.string.image_target_label)
-        val (installedRow, installedVal) = keyValueRow(R.string.image_installed_label)
-        val (shaRow, shaVal) = keyValueRow(R.string.image_sha_label)
-        val (statusRow, statusVal) = keyValueRow(R.string.image_status_label)
-        val (overlayRow, overlayVal) = keyValueRow(R.string.image_overlay_label)
-
-        imageTargetView = targetVal
-        imageInstalledView = installedVal
-        imageShaRow = shaRow
-        imageShaView = shaVal
-        imageStatusView = statusVal
-        imageOverlayView = overlayVal
-
-        imageShaRow.setOnClickListener {
-            val fullSha = session.windows.installedImageSha256() ?: return@setOnClickListener
-            getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText("SHA-256", fullSha))
-            Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
-        }
-
-        imageActionBtn = Button(this).apply {
-            isAllCaps = false
-            setText(R.string.other_pack)
-            setOnClickListener {
-                session.choose()
-                startActivity(
-                    Intent(this@SettingsActivity, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-                )
-                finish()
-            }
-        }
-
-        c.addView(targetRow)
-        c.addView(installedRow)
-        c.addView(imageShaRow)
-        c.addView(statusRow)
-        c.addView(overlayRow)
-        c.addView(imageActionBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-        return c
-    }
-
-    private fun keyValueRow(labelRes: Int): Pair<LinearLayout, TextView> {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        val label = TextView(this).apply {
-            setText(labelRes)
-            textSize = 13f
-            setTextColor(TEXT_SECONDARY)
-        }
-        val value = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.END
-        }
-        row.addView(label, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        row.addView(value, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-        return row to value
-    }
-
-    private fun buildToolsCard(): View {
-        val c = card()
-
-        // View Logs entry
-        val logsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-            setOnClickListener { showPage(Page.LOGS) }
-        }
-        val logsTitle = TextView(this).apply {
-            setText(R.string.settings_view_logs)
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
-        }
-        logsSummaryView = TextView(this).apply {
-            textSize = 12f
-            setTextColor(TEXT_SECONDARY)
-            setPadding(0, dp(2), 0, 0)
-        }
-        logsRow.addView(logsTitle)
-        logsRow.addView(logsSummaryView)
-        c.addView(logsRow)
-
-        // GPU switch row (visible when pntd3d.dll is on the drive)
-        gpuRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        gpuRow.addView(divider())
-        val gpuInner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val gpuLabel = TextView(this).apply {
-            setText(R.string.gpu)
-            textSize = 14f
-            setTextColor(TEXT_PRIMARY)
-        }
-        gpuSwitch = Switch(this).apply {
-            isChecked = session.windows.gpu
-            setOnCheckedChangeListener { _, on -> session.windows.gpu = on }
-        }
-        gpuInner.addView(gpuLabel, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        gpuInner.addView(gpuSwitch, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        gpuRow.addView(gpuInner)
-        c.addView(gpuRow)
-
-        // Turn off Windows row (visible when Windows is running)
-        turnOffRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        turnOffRow.addView(divider())
-        val turnOffBtn = TextView(this).apply {
-            setText(R.string.turn_off)
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(DANGER)
-            setPadding(0, dp(4), 0, dp(4))
-            setOnClickListener { confirmTurnOff() }
-        }
-        turnOffRow.addView(turnOffBtn)
-        c.addView(turnOffRow)
-
-        return c
-    }
-
-    private fun buildLogsPage(): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(0xFF121212.toInt())
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-        fun makeTab(resId: Int, src: LogSource): TextView = TextView(this).apply {
-            setText(resId)
-            textSize = 13f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                logSource = src
-                updateTabStyles()
-                updateLogContent(forceScroll = true)
-            }
-        }
-        tabKernel = makeTab(R.string.settings_logs_kernel, LogSource.KERNEL)
-        tabUnpack = makeTab(R.string.settings_logs_unpack, LogSource.UNPACK)
-        tabPrev = makeTab(R.string.settings_logs_previous, LogSource.PREVIOUS)
-        tabs.addView(tabKernel)
-        tabs.addView(tabUnpack, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
-        tabs.addView(tabPrev, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
-
-        logTextView = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 10f
-            setTextColor(0xFF4ADE80.toInt())
-            setTextIsSelectable(true)
-            setPadding(dp(10), dp(10), dp(10), dp(16))
-        }
-        logScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            addView(logTextView)
-        }
-
-        box.addView(tabs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        box.addView(logScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        return box
-    }
-
-    private fun refreshDynamicInfo() {
-        renderUpdateState(updater.state)
-        renderMirrorInfo()
-        renderImageInfo()
-        renderToolsInfo()
-    }
-
-    private fun renderUpdateState(state: AppUpdater.State) {
-        fun fmtSize(bytes: Long) = Formatter.formatShortFileSize(this, bytes)
-        fun showNotes(update: UpdateManifest?) {
-            if (update == null || update.notes.isEmpty()) {
-                updateNotesView.visibility = View.GONE
-            } else {
-                val w = session.windows
-                val installedImg = w.installedImageTag()?.removePrefix("local:")
-                val extra = if (!w.packed && update.imageTag.isNotEmpty() && installedImg != null && installedImg != update.imageTag) {
-                    "\n\n" + getString(R.string.update_prompt_image_note, update.imageTag)
-                } else {
-                    ""
-                }
-                updateNotesView.text = update.notes + extra
-                updateNotesView.visibility = View.VISIBLE
-            }
-        }
-
-        updateSecondaryBtn.visibility = View.GONE
-        updatePrimaryBtn.isEnabled = true
-
-        when (state) {
+    private fun showUpdate(s: AppUpdater.State) {
+        fun size(bytes: Long) = Formatter.formatShortFileSize(this, bytes)
+        var update: UpdateManifest? = null
+        var done: Float? = null
+        var waits = false
+        var go: Pair<Int, () -> Unit>? = null
+        var check: Int? = null
+        updateText.text = when (s) {
             AppUpdater.State.Idle -> {
-                val pending = updater.pendingUpdate
-                updateProgress.visibility = View.GONE
-                if (pending != null) {
-                    updateStatusText.text = getString(R.string.update_status_available, pending.versionName, fmtSize(pending.size))
-                    updateSubText.text = lastCheckedSummary() ?: ""
-                    showNotes(pending)
-                    updatePrimaryBtn.setText(R.string.update_action_download)
-                    updatePrimaryBtn.setOnClickListener { updater.checkNow() }
-                } else if (updater.lastCheckedAt > 0L) {
-                    updateStatusText.setText(R.string.update_status_up_to_date)
-                    updateSubText.text = lastCheckedSummary() ?: ""
-                    showNotes(null)
-                    updatePrimaryBtn.setText(R.string.update_action_check)
-                    updatePrimaryBtn.setOnClickListener { updater.checkNow() }
+                update = updater.pendingUpdate
+                if (update != null) {
+                    go = R.string.update_action_download to updater::checkNow
+                    getString(R.string.update_status_available, update.versionName, size(update.size))
                 } else {
-                    updateStatusText.setText(R.string.update_status_never_checked)
-                    updateSubText.text = ""
-                    showNotes(null)
-                    updatePrimaryBtn.setText(R.string.update_action_check)
-                    updatePrimaryBtn.setOnClickListener { updater.checkNow() }
+                    check = R.string.update_action_check
+                    checkedAt() ?: getString(R.string.update_status_never_checked)
                 }
             }
             AppUpdater.State.Checking -> {
-                updateStatusText.setText(R.string.update_status_checking)
-                updateSubText.text = lastCheckedSummary() ?: ""
-                updateProgress.visibility = View.VISIBLE
-                updateProgress.isIndeterminate = true
-                showNotes(null)
-                updatePrimaryBtn.setText(R.string.update_action_checking)
-                updatePrimaryBtn.isEnabled = false
+                waits = true
+                getString(R.string.update_status_checking)
             }
             AppUpdater.State.UpToDate -> {
-                updateStatusText.setText(R.string.update_status_up_to_date)
-                updateSubText.text = lastCheckedSummary() ?: ""
-                updateProgress.visibility = View.GONE
-                showNotes(null)
-                updatePrimaryBtn.setText(R.string.update_action_check)
-                updatePrimaryBtn.setOnClickListener { updater.checkNow() }
+                check = R.string.update_action_check
+                listOfNotNull(getString(R.string.update_status_up_to_date), checkedAt()).joinToString(" · ")
             }
             is AppUpdater.State.Downloading -> {
-                val total = state.update.size
-                val pct = if (total > 0L) ((state.bytes * 100L) / total).toInt().coerceIn(0, 100) else 0
-                updateStatusText.text = if (state.host.isNullOrEmpty()) {
-                    getString(R.string.update_status_downloading, state.update.versionName, fmtSize(state.bytes), fmtSize(total), pct)
-                } else {
-                    getString(R.string.update_status_downloading_host, state.update.versionName, fmtSize(state.bytes), fmtSize(total), pct, state.host)
-                }
-                updateSubText.text = ""
-                updateProgress.visibility = View.VISIBLE
-                updateProgress.isIndeterminate = false
-                updateProgress.progress = pct
-                showNotes(state.update)
-                updatePrimaryBtn.setText(R.string.update_action_downloading)
-                updatePrimaryBtn.isEnabled = false
+                update = s.update
+                waits = true
+                done = if (s.update.size > 0) (s.bytes.toFloat() / s.update.size).coerceIn(0f, 1f) else null
+                getString(R.string.update_status_downloading, s.update.versionName, size(s.bytes), size(s.update.size))
             }
             is AppUpdater.State.Ready -> {
-                updateStatusText.text = getString(R.string.update_status_ready, state.update.versionName, fmtSize(state.update.size))
-                updateSubText.text = lastCheckedSummary() ?: ""
-                updateProgress.visibility = View.GONE
-                showNotes(state.update)
-                updatePrimaryBtn.setText(R.string.update_action_install)
-                updatePrimaryBtn.setOnClickListener { updater.install(this) }
-                updateSecondaryBtn.visibility = View.VISIBLE
-                updateSecondaryBtn.setText(R.string.update_action_check)
-                updateSecondaryBtn.setOnClickListener { updater.checkNow() }
+                update = s.update
+                go = R.string.update_action_install to { updater.install(this) }
+                getString(R.string.update_status_ready, s.update.versionName, size(s.update.size))
             }
             is AppUpdater.State.Installing -> {
-                updateStatusText.setText(R.string.update_status_installing)
-                updateSubText.text = ""
-                updateProgress.visibility = View.VISIBLE
-                updateProgress.isIndeterminate = true
-                showNotes(state.update)
-                updatePrimaryBtn.setText(R.string.update_action_installing)
-                updatePrimaryBtn.isEnabled = false
+                update = s.update
+                waits = true
+                getString(R.string.update_status_installing)
             }
             is AppUpdater.State.Failed -> {
-                updateStatusText.text = getString(R.string.update_status_failed, AppUpdater.describe(this, state.reason))
-                updateSubText.text = state.detail
-                updateProgress.visibility = View.GONE
-                showNotes(null)
-                updatePrimaryBtn.setText(R.string.update_action_retry)
-                updatePrimaryBtn.setOnClickListener { updater.checkNow() }
+                check = R.string.update_action_retry
+                getString(R.string.update_status_failed, AppUpdater.describe(this, s.reason))
             }
         }
-        updateSubText.visibility = if (updateSubText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        updateCheck.visibility = if (check != null) View.VISIBLE else View.GONE
+        check?.let(updateCheck::setText)
+        updateBar.visibility = if (waits) View.VISIBLE else View.GONE
+        updateBar.isIndeterminate = done == null
+        updateBar.progress = ((done ?: 0f) * 1000).toInt()
+        val notes = update?.let(::notes).orEmpty()
+        updateNotes.text = notes
+        updateNotes.visibility = if (notes.isEmpty()) View.GONE else View.VISIBLE
+        updateGo.visibility = if (go != null) View.VISIBLE else View.GONE
+        go?.let { (what, tap) ->
+            updateGo.setText(what)
+            updateGo.setOnClickListener { tap() }
+        }
+        updateMore.visibility = if (waits || notes.isNotEmpty() || go != null) View.VISIBLE else View.GONE
     }
 
-    private fun lastCheckedSummary(): String? {
+    private fun notes(update: UpdateManifest): String {
+        val w = session.windows
+        val installed = w.installedImageTag()?.removePrefix(Windows.LOCAL_TAG_PREFIX)
+        val image = if (!w.packed && update.imageTag.isNotEmpty() && installed != null && installed != update.imageTag) getString(R.string.update_prompt_image_note, update.imageTag) else null
+        return listOfNotNull(update.notes.trim().ifEmpty { null }, image).joinToString("\n\n")
+    }
+
+    private fun checkedAt(): String? {
         val at = updater.lastCheckedAt.takeIf { it > 0L } ?: return null
         val now = System.currentTimeMillis()
-        val ago = if (now - at in 0 until DateUtils.MINUTE_IN_MILLIS) {
-            getString(R.string.update_just_now)
-        } else {
-            DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS).toString()
-        }
+        val ago = if (now - at in 0 until DateUtils.MINUTE_IN_MILLIS) getString(R.string.update_just_now) else DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS).toString()
         return getString(R.string.update_last_checked, ago)
     }
 
-    private fun renderMirrorInfo() {
-        val m = session.windows.mirrors
-        mirrorValueView.text = when (m.mode()) {
-            GitHubMirrors.Mode.AUTO -> {
-                val cached = m.cachedAutoHost()
-                if (cached != null) getString(R.string.mirror_auto_with_host, cached)
-                else getString(R.string.mirror_auto)
-            }
-            GitHubMirrors.Mode.OFFICIAL -> getString(R.string.mirror_official)
-            GitHubMirrors.Mode.PROXY -> m.selectedProxyPrefix()?.let(GitHubMirrors::hostOf) ?: getString(R.string.mirror_auto)
-        }
-    }
+    // ── What the user is asked ──────────────────────────────────────────────
 
-    private fun showMirrorDialog() {
-        val m = session.windows.mirrors
-        val labels = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-        var checked = 0
-
-        labels += getString(R.string.mirror_auto)
-        actions += { m.setAuto(); renderMirrorInfo() }
-        if (m.mode() == GitHubMirrors.Mode.AUTO) checked = 0
-
-        labels += getString(R.string.mirror_official)
-        actions += { m.setOfficial(); renderMirrorInfo() }
-        if (m.mode() == GitHubMirrors.Mode.OFFICIAL) checked = 1
-
-        val currentProxy = m.selectedProxyPrefix()
-        for (prefix in GitHubMirrors.GITHUB_PROXIES) {
-            val idx = labels.size
-            labels += GitHubMirrors.hostOf(prefix)
-            actions += { m.setProxy(prefix); renderMirrorInfo() }
-            if (m.mode() == GitHubMirrors.Mode.PROXY && currentProxy == prefix) checked = idx
-        }
-
-        val isCustom = m.mode() == GitHubMirrors.Mode.PROXY && currentProxy != null && currentProxy !in GitHubMirrors.GITHUB_PROXIES
-        val customIdx = labels.size
-        labels += if (isCustom) "${getString(R.string.mirror_custom)} (${GitHubMirrors.hostOf(currentProxy!!)})" else getString(R.string.mirror_custom)
-        actions += { showCustomMirrorDialog(currentProxy) }
-        if (isCustom) checked = customIdx
-
-        AlertDialog.Builder(this)
-            .setTitle(R.string.mirror_dialog_title)
-            .setSingleChoiceItems(labels.toTypedArray(), checked) { d, which ->
-                d.dismiss()
-                actions[which]()
-            }
+    private fun ask(title: Int, text: String, yes: Int, act: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton(yes) { _, _ -> act() }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun showCustomMirrorDialog(current: String?) {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setHint(R.string.mirror_custom_hint)
-            if (current != null && current !in GitHubMirrors.GITHUB_PROXIES) setText(current)
-            setSelection(text.length)
+    /** What it means to stop Windows now. */
+    private fun warning() = getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.image_ask_running)
+
+    private fun askTurnOff() = ask(R.string.turn_off, getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.settings_turn_off_confirm), R.string.turn_off) { session.turnOff() }
+
+    private fun askDownload() {
+        val w = session.windows
+        val go = {
+            session.download()
+            openWindows()
         }
-        val box = LinearLayout(this).apply {
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-            addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val again = if (w.isImageInstalled() && !w.hasImageUpdate(evenSkipped = true)) getString(R.string.image_ask_again, w.imageTag) else null
+        val stops = if (session.on) warning() else null
+        val text = listOfNotNull(again, stops)
+        if (text.isEmpty()) go() else ask(R.string.download_update, text.joinToString("\n\n"), if (again != null) R.string.image_again else R.string.image_update, go)
+    }
+
+    /** Android has no type for a pack, so every file can be chosen. */
+    private fun pick() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PACK)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "$e", Toast.LENGTH_LONG).show()
         }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.mirror_custom_title)
-            .setView(box)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                if (session.windows.mirrors.setProxy(input.text.toString())) {
-                    renderMirrorInfo()
-                } else {
-                    Toast.makeText(this, R.string.mirror_custom_invalid, Toast.LENGTH_LONG).show()
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        val pack = (if (code == PACK) data?.data else null) ?: return
+        session.check(pack, wrong = { why ->
+            if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle(R.string.pick).setMessage(why).setPositiveButton(android.R.string.ok, null).show()
+        }) { name -> if (!isFinishing && !isDestroyed) askTake(pack, name) }
+    }
+
+    private fun askTake(pack: Uri, name: String) {
+        val go = {
+            session.take(pack)
+            openWindows()
+        }
+        if (session.on) ask(R.string.pick, "$name\n\n${warning()}", R.string.image_import, go) else go()
+    }
+
+    // ── Logs ────────────────────────────────────────────────────────────────
+
+    private fun logsPage() = look.column().apply {
+        val names = mapOf(LogSource.KERNEL to R.string.settings_logs_kernel, LogSource.UNPACK to R.string.settings_logs_unpack, LogSource.PREVIOUS to R.string.settings_logs_previous)
+        tabs = names.mapValues { (source, name) ->
+            look.text(14f, medium = true).apply {
+                setText(name)
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                setOnClickListener {
+                    logSource = source
+                    showTabs()
+                    showLog(end = true)
                 }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
+        addView(look.row().apply {
+            background = look.shape(look.color(R.color.tonal), 22)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            tabs.values.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+        }, full(6).apply {
+            marginStart = dp(16)
+            marginEnd = dp(16)
+        })
+        logText = look.text(10.5f).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        logScroll = ScrollView(context).apply {
+            background = look.shape(look.color(R.color.card), Look.CARD)
+            clipToOutline = true
+            addView(logText)
+        }
+        addView(logScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(dp(16), dp(12), dp(16), dp(12)) })
     }
 
-    private fun renderImageInfo() {
-        val w = session.windows
-        imageTargetView.text = "${w.imageTag} (${w.imageAsset})"
-
-        val installedTag = w.installedImageTag()
-        imageInstalledView.text = when {
-            w.packed -> getString(R.string.image_installed_builtin)
-            !w.isImageInstalled() -> getString(R.string.image_installed_none)
-            installedTag == null -> getString(R.string.image_installed_unknown)
-            installedTag.startsWith("local:") -> getString(R.string.image_installed_local, installedTag.removePrefix("local:"))
-            else -> installedTag
-        }
-
-        val sha = w.installedImageSha256()
-        if (sha != null) {
-            imageShaRow.visibility = View.VISIBLE
-            imageShaView.text = "${sha.take(16)}…"
-        } else {
-            imageShaRow.visibility = View.GONE
-        }
-
-        imageStatusView.text = when {
-            w.packed -> getString(R.string.image_installed_builtin)
-            !w.isImageInstalled() -> getString(R.string.image_status_missing)
-            w.hasImageUpdate() -> getString(R.string.image_status_update, w.imageTag)
-            else -> getString(R.string.image_status_ok)
-        }
-
-        val overlay = w.overlayInfo
-        imageOverlayView.text = if (overlay.fileCount > 0) {
-            getString(R.string.image_overlay_summary, overlay.fileCount, Formatter.formatShortFileSize(this, overlay.totalBytes))
-        } else {
-            getString(R.string.image_overlay_none)
-        }
-
-        val busy = session.state is Session.State.Unpacking
-        imageActionBtn.visibility = if (!w.packed && w.unfit() == null) View.VISIBLE else View.GONE
-        imageActionBtn.isEnabled = !busy
-    }
-
-    private fun renderToolsInfo() {
-        val w = session.windows
-        val parts = mutableListOf<String>()
-        if (w.kernelLog.isFile && w.kernelLog.length() > 0L) {
-            parts += "${getString(R.string.settings_logs_kernel)}: ${Formatter.formatShortFileSize(this, w.kernelLog.length())}"
-        }
-        if (w.unpackLog.isFile && w.unpackLog.length() > 0L) {
-            parts += "${getString(R.string.settings_logs_unpack)}: ${Formatter.formatShortFileSize(this, w.unpackLog.length())}"
-        }
-        logsSummaryView.text = if (parts.isEmpty()) getString(R.string.settings_logs_empty) else parts.joinToString(" · ")
-
-        gpuRow.visibility = if (w.gpuDriver()) View.VISIBLE else View.GONE
-        gpuSwitch.isChecked = w.gpu
-
-        turnOffRow.visibility = if (session.state == Session.State.Running) View.VISIBLE else View.GONE
-    }
-
-    private fun confirmTurnOff() {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.turn_off)
-            .setMessage(R.string.settings_turn_off_confirm)
-            .setPositiveButton(R.string.turn_off) { _, _ ->
-                session.turnOff()
-                finish()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    // ── Logs subpage ────────────────────────────────────────────────────────
-
-    private fun previousKernelLog(): File = File(filesDir, "kernel.last.log")
-
-    private fun selectDefaultLogSource() {
-        val w = session.windows
-        logSource = if (session.state is Session.State.Unpacking || !w.kernelLog.isFile || w.kernelLog.length() == 0L) {
-            if (w.unpackLog.isFile && w.unpackLog.length() > 0L) LogSource.UNPACK else LogSource.KERNEL
-        } else {
-            LogSource.KERNEL
-        }
-        tabPrev.visibility = if (previousKernelLog().isFile && previousKernelLog().length() > 0L) View.VISIBLE else View.GONE
-        updateTabStyles()
-        updateLogContent(forceScroll = true)
-    }
-
-    private fun updateTabStyles() {
-        fun style(v: TextView, active: Boolean) {
-            v.setTextColor(if (active) Color.WHITE else TEXT_SECONDARY)
-            v.background = GradientDrawable().apply {
-                setColor(if (active) ACCENT else CARD_BG)
-                cornerRadius = dp(6).toFloat()
-            }
-        }
-        style(tabKernel, logSource == LogSource.KERNEL)
-        style(tabUnpack, logSource == LogSource.UNPACK)
-        style(tabPrev, logSource == LogSource.PREVIOUS)
-    }
-
-    private fun activeLogFile(): File = when (logSource) {
+    private fun logFile(source: LogSource): File = when (source) {
         LogSource.KERNEL -> session.windows.kernelLog
         LogSource.UNPACK -> session.windows.unpackLog
-        LogSource.PREVIOUS -> previousKernelLog()
+        LogSource.PREVIOUS -> File(filesDir, "kernel.last.log")
     }
 
-    private fun updateLogContent(forceScroll: Boolean = false) {
-        val text = Windows.tail(activeLogFile(), 32_000).ifEmpty { getString(R.string.settings_logs_empty) }
-        if (text != logTextView.text.toString()) {
-            logTextView.text = text
-            if (forceScroll) logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
-        }
+    private fun showLogSizes() {
+        val sizes = listOf(LogSource.KERNEL to R.string.settings_logs_kernel, LogSource.UNPACK to R.string.settings_logs_unpack)
+            .filter { logFile(it.first).length() > 0 }
+            .map { (source, name) -> "${getString(name)} ${Formatter.formatShortFileSize(this, logFile(source).length())}" }
+        logsAbout.text = sizes.joinToString(" · ").ifEmpty { getString(R.string.settings_logs_empty) }
     }
 
-    private fun copyCurrentLog() {
-        val content = Windows.tail(activeLogFile(), 200_000)
-        getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText(getString(R.string.log), content))
+    /** The log of what is happening, or has happened last. */
+    private fun chooseLog() {
+        val unpacks = session.state is Session.State.Unpacking || logFile(LogSource.KERNEL).length() == 0L
+        logSource = if (unpacks && logFile(LogSource.UNPACK).length() > 0) LogSource.UNPACK else LogSource.KERNEL
+        tabs.getValue(LogSource.PREVIOUS).visibility = if (logFile(LogSource.PREVIOUS).length() > 0) View.VISIBLE else View.GONE
+        showTabs()
+        showLog(end = true)
+    }
+
+    private fun showTabs() = tabs.forEach { (source, tab) ->
+        val on = source == logSource
+        tab.isSelected = on
+        tab.setTextColor(look.color(if (on) R.color.on_tonal else R.color.text_soft))
+        tab.background = if (on) look.shape(look.color(R.color.card), 18) else look.ripple(null, 18)
+    }
+
+    /** Who reads at its end sees what comes; who has moved up, or marked something, is left where they are. */
+    private fun showLog(end: Boolean = false) {
+        if (!end && logText.hasSelection()) return
+        val text = Windows.tail(logFile(logSource), 32_000).ifEmpty { getString(R.string.settings_logs_empty) }
+        if (!end && text == logText.text.toString()) return
+        val follow = end || logScroll.scrollY + logScroll.height >= logText.height - dp(24)
+        logText.text = text
+        if (follow) logScroll.post { logScroll.scrollTo(0, logText.height) }
+    }
+
+    private fun copyLog() = copied(getString(R.string.log), Windows.tail(logFile(logSource), 200_000))
+
+    /** From Android 13 on Android says itself that something was copied. */
+    private fun copied(what: String, text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, text))
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
     }
 
-    private fun startLogRefresh() {
-        stopLogRefresh()
-        mainHandler.post(logRefresher)
-    }
-
-    private fun stopLogRefresh() {
-        mainHandler.removeCallbacks(logRefresher)
-    }
-
     companion object {
-        private const val BG_DARK = 0xFF000000.toInt()
-        private const val CARD_BG = 0xFF181818.toInt()
-        private const val CARD_STROKE = 0xFF2C2C2C.toInt()
-        private const val ACCENT = 0xFF0078D7.toInt()
-        private const val DANGER = 0xFFFF5C5C.toInt()
-        private const val TEXT_PRIMARY = 0xFFE5E5E5.toInt()
-        private const val TEXT_SECONDARY = 0xFF9E9E9E.toInt()
+        /** Extra: which page to open; [LOGS] or none. */
+        const val PAGE = "page"
+        const val LOGS = "logs"
+
+        /** Extra: opened over Windows, which is seen again after it, and not from the launcher. */
+        const val FROM_WINDOWS = "from_windows"
+
+        /** So many lines of what is new are shown at first. */
+        private const val NOTES = 5
+
+        /** The number of the question for a file. */
+        private const val PACK = 1
     }
 }

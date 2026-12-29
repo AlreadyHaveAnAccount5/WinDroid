@@ -6,8 +6,10 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,31 +23,21 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
+import android.widget.ImageView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
-import java.util.Locale
 
 /** The screen of Windows; before it is there, how far it is; and the Menu button over both. */
 class MainActivity : Activity() {
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
-    private lateinit var panel: LinearLayout
-    private lateinit var title: TextView
-    private lateinit var hint: TextView
-    private lateinit var bar: ProgressBar
-    private lateinit var download: Button
-    private lateinit var pick: Button
-    private lateinit var retry: Button
-    private lateinit var other: Button
+    private lateinit var root: FrameLayout
+    private lateinit var panel: Panel
     private lateinit var guide: Guide
-
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private lateinit var menu: ImageView
+    private var night = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,60 +46,19 @@ class MainActivity : Activity() {
         updater.onAppStart()
 
         screen = Screen(this)
-        title = TextView(this).apply {
-            textSize = 24f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
-        }
-        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
-        hint = TextView(this).apply { setTextColor(Color.LTGRAY) }
-        download = Button(this).apply {
-            setOnClickListener { session.download() }
-        }
-        pick = Button(this).apply {
-            setText(R.string.pick)
-            setOnClickListener { pick() }
-        }
-        retry = Button(this).apply {
-            setText(R.string.retry)
-            setOnClickListener {
-                if (session.state is Session.State.Choose && !session.windows.lacksPack()) session.skipImageUpdate()
-                else session.start()
-            }
-        }
-        other = Button(this).apply {
-            setText(R.string.other_pack)
-            setOnClickListener { session.choose() }
-        }
-        guide = Guide(this, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.BLACK)
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            addView(title)
-            addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-            addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-            for (b in listOf(download, pick, retry, other)) addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16) })
-        }
-        val menuButton = TextView(this).apply {
-            setText(R.string.menu)
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0x60808080)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
-        }
-        setContentView(FrameLayout(this).apply {
+        root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-            addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(menuButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
-        })
-        window.insetsController?.apply {
-            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsets.Type.systemBars())
+            setOnApplyWindowInsetsListener { _, insets ->
+                bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+                placeMenu()
+                insets
+            }
         }
+        screen.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMenu() }
+        setContentView(root)
+        pages()
+        window.insetsController?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         screen.onSeen = session::seen
         screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
@@ -132,6 +83,58 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
+    }
+
+    /** The app's own pages, in the colours of the day or the night. */
+    private fun pages() {
+        night = Look.night(resources.configuration)
+        root.removeViews(1, root.childCount - 1)
+        panel = Panel(this, session, ::pick) { settings(SettingsActivity.LOGS) }
+        guide = Guide(this, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
+        val look = Look(this)
+        menu = look.icon(R.drawable.ic_menu, R.color.text).apply {
+            contentDescription = getString(R.string.menu)
+            setOnClickListener { settings(null) }
+        }
+        root.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(menu, FrameLayout.LayoutParams(look.dp(48), look.dp(48), Gravity.TOP or Gravity.END).apply { marginEnd = look.dp(12) })
+        Look.bars(this)
+    }
+
+    private fun settings(page: String?) =
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.FROM_WINDOWS, true).putExtra(SettingsActivity.PAGE, page))
+
+    /** Android's bar at the top, or what the camera takes of the screen there. */
+    private var bars = 0
+
+    /** Beside Windows, where the phone's screen is longer than that of Windows; over it, and hardly to be seen, where it is not. */
+    private fun placeMenu() {
+        val look = Look(this)
+        val windows = session.state == Session.State.Running
+        val free = (root.height - screen.height) / 2
+        val beside = free >= look.dp(44)
+        menu.translationY = (if (!windows) bars + look.dp(4) else if (beside) (free - look.dp(48)) / 2 else 0).toFloat()
+        menu.alpha = if (windows && !beside) 0.5f else 1f
+    }
+
+    /** Light on a page of the app, and dark over Windows. */
+    private fun dressMenu(windows: Boolean) {
+        val look = Look(this)
+        val color = if (windows) 0x59303A44 else look.color(R.color.card)
+        val gap = look.dp(4)
+        menu.background = InsetDrawable(look.ripple(look.shape(color, 20), 20), gap)
+        menu.imageTintList = ColorStateList.valueOf(if (windows) Color.WHITE else look.color(R.color.on_tonal))
+        val p = look.dp(14)
+        menu.setPadding(p, p, p, p)
+        placeMenu()
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        if (Look.night(c) == night) return
+        pages()
+        show(session.state)
     }
 
     private var resumed = false
@@ -238,7 +241,10 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code == PACK) data?.data?.let(session::take)
+        val pack = (if (code == PACK) data?.data else null) ?: return
+        session.check(pack, wrong = { why ->
+            if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setMessage(why).setPositiveButton(android.R.string.ok, null).show()
+        }) { session.take(pack) }
     }
 
     override fun onDestroy() {
@@ -253,57 +259,20 @@ class MainActivity : Activity() {
     }
 
     private fun show(s: Session.State) {
+        val windows = s == Session.State.Running
         guide.show(s == Session.State.Limited)
-        panel.visibility = if (s == Session.State.Running) View.GONE else View.VISIBLE
-        bar.visibility = if (s is Session.State.Unpacking || s == Session.State.Starting || s == Session.State.Closing) View.VISIBLE else View.GONE
-        bar.isIndeterminate = (s as? Session.State.Unpacking)?.done == null
-        val stopped = s is Session.State.Failed || s == Session.State.Off
-        val downloading = s is Session.State.Unpacking && s.work == Windows.Work.DOWNLOAD
-        download.visibility = if (s is Session.State.Choose) View.VISIBLE else View.GONE
-        if (s is Session.State.Choose) {
-            val label = if (s.ask == Windows.Ask.UPDATE) R.string.download_update else R.string.download_image
-            download.text = getString(label, session.windows.imageTag)
+        panel.animate().cancel()
+        if (!windows) {
+            panel.alpha = 1f
+            panel.visibility = View.VISIBLE
+            panel.show(s)
+        } else if (panel.visibility == View.VISIBLE) {
+            panel.animate().alpha(0f).setDuration(300).withEndAction { panel.visibility = View.GONE }
         }
-        // Always keep the local import entry available on Choose AND while downloading from GitHub.
-        pick.visibility = if (s is Session.State.Choose || downloading) View.VISIBLE else View.GONE
-        retry.visibility = if (stopped || s is Session.State.Choose && !session.windows.lacksPack()) View.VISIBLE else View.GONE
-        retry.setText(
-            when {
-                s is Session.State.Choose -> R.string.skip_update
-                s is Session.State.Failed -> R.string.retry
-                else -> R.string.turn_on
-            },
-        )
-        // A newer one, or one in place of a damaged one. With the files in the app a newer app brings them.
-        other.visibility = if (stopped && !session.windows.packed && session.windows.unfit() == null) View.VISIBLE else View.GONE
+        // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
+        window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
+        dressMenu(windows)
         if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        when (s) {
-            is Session.State.Unpacking -> {
-                title.text = getString(s.work.title) + (s.done?.let { String.format(Locale.ROOT, "  %.1f%%", it * 100) } ?: "")
-                hint.text = listOfNotNull(s.detail, getString(s.work.hint)).joinToString("\n\n")
-                bar.progress = ((s.done ?: 0f) * 1000).toInt()
-            }
-            Session.State.Starting -> {
-                title.setText(R.string.starting)
-                hint.text = ""
-            }
-            Session.State.Closing -> {
-                title.setText(R.string.closing)
-                hint.setText(R.string.closing_hint)
-            }
-            is Session.State.Choose -> {
-                title.setText(s.ask.title)
-                hint.text = listOfNotNull(s.wrong, getString(s.ask.text, session.windows.imageTag)).joinToString("\n\n")
-            }
-            is Session.State.Failed -> {
-                title.setText(R.string.failed)
-                hint.text = s.why
-            }
-            Session.State.Off, Session.State.Limited, Session.State.Running -> {
-                title.text = if (s == Session.State.Off) getString(R.string.off) else ""
-                hint.text = ""
-            }
-        }
     }
 
     /** Keys of a keyboard. */

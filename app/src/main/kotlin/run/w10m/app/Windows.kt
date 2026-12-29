@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.text.format.Formatter
@@ -191,18 +192,19 @@ class Windows(private val context: Context) {
 
     /**
      * Whether a newer GitHub Release image is available: either this APK targets a newer [imageTag] than what is
-     * installed, or a refreshed `windows.w10p.sha256` was published on the current [imageTag].
+     * installed, or a refreshed `windows.w10p.sha256` was published on the current [imageTag]. One that the user has
+     * put off counts only with [evenSkipped].
      */
-    fun hasImageUpdate(): Boolean {
+    fun hasImageUpdate(evenSkipped: Boolean = false): Boolean {
         if (packed || ask() != Ask.UPDATE || chosen.isFile) return false
         val installed = installedImageTag()
         val tagUpdate = installed != imageTag && installed != "$LOCAL_TAG_PREFIX$imageTag"
-        if (tagUpdate && choices.getString(SKIPPED_IMAGE_TAG, null) != imageTag) return true
+        if (tagUpdate && (evenSkipped || choices.getString(SKIPPED_IMAGE_TAG, null) != imageTag)) return true
 
         val remoteSha = choices.getString(REMOTE_IMAGE_SHA256, null)
         val installedSha = installedImageSha256()
         if (remoteSha != null && installedSha != null && !remoteSha.equals(installedSha, ignoreCase = true)) {
-            if (choices.getString(SKIPPED_IMAGE_SHA256, null) != remoteSha) return true
+            if (evenSkipped || choices.getString(SKIPPED_IMAGE_SHA256, null) != remoteSha) return true
         }
         return false
     }
@@ -238,6 +240,9 @@ class Windows(private val context: Context) {
     fun cancelDownload() {
         mirrors.cancel()
     }
+
+    /** How much of the image is there from a download that was stopped; the next one goes on from it. */
+    fun downloaded(): Long = if (downloadingTag.isFile && runCatching { downloadingTag.readText().trim() }.getOrNull() == imageTag) downloading.length() else 0L
 
     private enum class Fetched { WHOLE, TOO_SLOW }
 
@@ -537,6 +542,13 @@ class Windows(private val context: Context) {
 
     private fun parseContentRangeTotal(header: String?): Long? =
         header?.let { Regex("bytes\\s+\\*/(\\d+)").find(it)?.groupValues?.get(1)?.toLong() }
+
+    /** The name of a file that the user has chosen, and whether it can be a pack at all. Blocks; throws what the user is to be told. */
+    fun check(pack: Uri): String {
+        val source = context.contentResolver.openFileDescriptor(pack, "r") ?: throw FileNotFoundException("$pack")
+        ParcelFileDescriptor.AutoCloseInputStream(source).channel.use { if (source.statSize >= 0) endOf(it, source.statSize) }
+        return context.contentResolver.query(pack, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: PACK
+    }
 
     /** Whether the app ended while it copied a pack. Asked once: what there is of the copy goes. */
     fun copyCutOff(): Boolean = coming.delete()
@@ -885,7 +897,7 @@ class Windows(private val context: Context) {
         private const val SKIPPED_IMAGE_SHA256 = "skipped_image_sha256"
         private const val REMOTE_IMAGE_SHA256 = "remote_image_sha256"
         private const val REMOTE_CHECK_AT = "remote_image_check_at"
-        private const val LOCAL_TAG_PREFIX = "local:"
+        const val LOCAL_TAG_PREFIX = "local:"
 
         /** Mirror failover & speed watchdog parameters (matching WindySha/Ditto `UpdateClient`). */
         private const val MIN_BYTES_PER_SECOND = 48L * 1024

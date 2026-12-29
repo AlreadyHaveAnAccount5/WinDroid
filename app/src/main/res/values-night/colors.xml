@@ -1,0 +1,23 @@
+<!-- The app's own pages by night; see values/colors.xml. -->
+<resources>
+    <color name="page_top">#0F1820</color>
+    <color name="page_bottom">#101B1B</color>
+    <color name="hero_start">#1B3247</color>
+    <color name="hero_end">#17372F</color>
+    <color name="card">#19232C</color>
+    <color name="line">#26333E</color>
+    <color name="text">#E7EEF4</color>
+    <color name="text_soft">#96A7B5</color>
+    <color name="accent">#5DB2FF</color>
+    <color name="accent_mint">#4FD6C1</color>
+    <color name="on_accent">#06243D</color>
+    <color name="tonal">#203547</color>
+    <color name="on_tonal">#A9D5FF</color>
+    <color name="good">#6FDCC9</color>
+    <color name="good_soft">#17352F</color>
+    <color name="warn">#FFC970</color>
+    <color name="warn_soft">#3A2E17</color>
+    <color name="bad">#FF9A9A</color>
+    <color name="bad_soft">#3D2225</color>
+    <color name="track">#2A3A46</color>
+</resources>

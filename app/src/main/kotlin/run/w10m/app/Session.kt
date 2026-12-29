@@ -1,6 +1,7 @@
 package run.w10m.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
@@ -11,6 +12,7 @@ import android.system.OsConstants
 import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
+import kotlin.math.ceil
 
 /** The one Windows of this app: unpacks it, runs it, and tells the activity how it is. For the main thread. */
 class Session private constructor(private val context: Context) : Link.Listener {
@@ -20,7 +22,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
         data object Limited : State
         /** The app has no files of Windows in it, or a newer image is available. [wrong]: what became of the last try. */
         data class Choose(val ask: Windows.Ask, val wrong: String?) : State
-        data class Unpacking(val work: Windows.Work, val done: Float?, val detail: String? = null) : State
+        /** [amount] and [pace], of a download: how much of it is there, and how fast it comes. */
+        data class Unpacking(val work: Windows.Work, val done: Float?, val amount: String? = null, val pace: String? = null) : State
         data object Starting : State
         data object Running : State
         /** Windows ends its programs and services and saves; it has been asked to. */
@@ -32,6 +35,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     var state: State = State.Off
         private set
     var onState: (State) -> Unit = {}
+    /** Others who want to know of it: the settings, while they are to be seen. */
+    private val watchers = LinkedHashSet<(State) -> Unit>()
     /** On a thread of the link. */
     @Volatile var onNewFrame: (Frame, Rect?) -> Unit = { _, _ -> }
     @Volatile var frame: Frame? = null
@@ -67,7 +72,20 @@ class Session private constructor(private val context: Context) : Link.Listener 
         // In the other states the service is there.
         if (other && s != State.Off && s != State.Limited && s !is State.Choose && s !is State.Failed) SessionService.update(context)
         onState(s)
+        watchers.toList().forEach { it(s) }
     }
+
+    fun watch(watcher: (State) -> Unit) {
+        watchers += watcher
+        watcher(state)
+    }
+
+    fun unwatch(watcher: (State) -> Unit) {
+        watchers -= watcher
+    }
+
+    /** The user was in the settings and Windows is off: coming back from there is not a wish to start it. */
+    var stayOff = false
 
     /** Whether there is a view that shows the screen. Windows starts with the first one. */
     fun seen(yes: Boolean) {
@@ -77,8 +95,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
         visible = yes
         device?.seen(yes)
         if (!yes) return
+        val stay = stayOff
+        stayOff = false
         when (state) {
-            State.Off -> start()
+            State.Off -> if (!stay) start()
             State.Limited, is State.Choose, is State.Failed -> {}
             // If the user had left while it was started, Android refused it. Without it Android ends all of Windows in the
             // background, for the processor time that its processes take (02-kernel.md, section 5).
@@ -97,8 +117,24 @@ class Session private constructor(private val context: Context) : Link.Listener 
         start()
     }
 
-    /** The user wants to download or choose a pack. */
-    fun choose() = choose(null)
+    /** What is done once Windows has shut down, if it is not just to be off. */
+    private var next: (() -> Unit)? = null
+    val goesOn get() = next != null
+
+    /** Whether a new image can be put in place now: not while the drive is worked on or Windows shuts down. */
+    val canChangeImage get() = when (val s = state) {
+        is State.Unpacking -> s.work == Windows.Work.DOWNLOAD
+        else -> s != State.Closing
+    }
+
+    /** Whether Windows has to shut down for that first. */
+    val on get() = state == State.Running || state == State.Starting
+
+    private fun whenOff(what: () -> Unit) {
+        if (!on) return what()
+        next = what
+        turnOff()
+    }
 
     private fun choose(wrong: String?) {
         end()
@@ -112,38 +148,40 @@ class Session private constructor(private val context: Context) : Link.Listener 
         start()
     }
 
-    /** Download [Windows.imageAsset] from GitHub Release [Windows.imageTag], then unpack and start Windows. */
+    /** Works on the file of the download. The next one waits for it, or both would write to it. */
+    private var fetching: Thread? = null
+
+    /**
+     * Download [Windows.imageAsset] from GitHub Release [Windows.imageTag], then unpack and start Windows. One that runs is
+     * shut down first.
+     */
     fun download() {
+        if (canChangeImage) whenOff(::fetch)
+    }
+
+    private fun fetch() {
         val mine = ++round
+        autoDownloadAttempted = true
         windows.cancelDownload()
         SessionService.start(context)
-        become(State.Unpacking(Windows.Work.DOWNLOAD, null, context.getString(R.string.downloading_probing, windows.imageTag)))
+        val looking = State.Unpacking(Windows.Work.DOWNLOAD, null, context.getString(R.string.downloading_probing))
+        become(looking)
         awake.acquire(60 * 60 * 1000L)
         fun later(what: () -> Unit) = main.post { if (round == mine) what() }
-        Thread({
+        val last = fetching
+        fetching = Thread({
             try {
+                last?.join()
+                var pace = 0.0
                 windows.download({ round != mine }) { p ->
-                    val detail = if (p.host == null) {
-                        context.getString(R.string.downloading_probing, windows.imageTag)
-                    } else {
-                        buildString {
-                            append(Formatter.formatFileSize(context, p.doneBytes))
-                            if (p.totalBytes != null) {
-                                append(" / ")
-                                append(Formatter.formatFileSize(context, p.totalBytes))
-                            }
-                            if (p.bytesPerSec != null && p.bytesPerSec > 0L) {
-                                append(" · ")
-                                append(Formatter.formatFileSize(context, p.bytesPerSec))
-                                append("/s")
-                            }
-                            append(" · ")
-                            append(p.host)
-                            append(" · ")
-                            append(windows.imageTag)
-                        }
+                    if (p.bytesPerSec != null) pace = if (pace == 0.0) p.bytesPerSec.toDouble() else pace * 0.9 + p.bytesPerSec * 0.1
+                    val now = when {
+                        p.host == null -> looking
+                        // What follows takes some seconds and says nothing of itself.
+                        p.totalBytes != null && p.doneBytes >= p.totalBytes -> State.Unpacking(Windows.Work.DOWNLOAD, 1f, context.getString(R.string.downloading_checking))
+                        else -> State.Unpacking(Windows.Work.DOWNLOAD, p.fraction, amount(p), pace(p, pace))
                     }
-                    later { become(State.Unpacking(Windows.Work.DOWNLOAD, p.fraction, detail)) }
+                    later { become(now) }
                 }
                 later {
                     awake.release()
@@ -157,14 +195,54 @@ class Session private constructor(private val context: Context) : Link.Listener 
                     choose(e.message ?: "$e")
                 }
             }
-        }, "download").start()
+        }, "download").apply { start() }
     }
 
-    /** The user has chosen a local pack file. Cancels any in-flight download, copies it, and starts Windows. */
+    private fun amount(p: Windows.DownloadProgress): String {
+        val done = Formatter.formatFileSize(context, p.doneBytes)
+        return if (p.totalBytes == null) done else "$done / ${Formatter.formatFileSize(context, p.totalBytes)}"
+    }
+
+    /** [speed]: bytes a second, evened out, or the time that is left would jump about. */
+    private fun pace(p: Windows.DownloadProgress, speed: Double): String? {
+        if (speed < 1) return null
+        val fast = "${Formatter.formatFileSize(context, speed.toLong())}/s"
+        val left = ((p.totalBytes ?: return fast) - p.doneBytes) / speed
+        val time = if (left < 60) context.getString(R.string.left_seconds) else context.getString(R.string.left_minutes, ceil(left / 60).toInt())
+        return "$fast · $time"
+    }
+
+    /**
+     * The user stops the download. What is there of it stays, and the next one goes on from it. Windows, if there is one, can
+     * be started as it is, and does not ask for the same image again; the settings have it.
+     */
+    fun cancelDownload() {
+        if ((state as? State.Unpacking)?.work != Windows.Work.DOWNLOAD) return
+        if (windows.lacksPack()) return choose(null)
+        windows.skipImageUpdate()
+        stop()
+    }
+
+    /** Looks at a file that the user has chosen, before a download or a running Windows is given up for it. */
+    fun check(pack: Uri, wrong: (why: String) -> Unit, good: (name: String) -> Unit) {
+        Thread({
+            val name = runCatching { windows.check(pack) }.onFailure { Log.i(TAG, "check", it) }
+            main.post { name.fold(good) { wrong(it.message ?: "$it") } }
+        }, "check").start()
+    }
+
+    /**
+     * The user has chosen a local pack file. Cancels any in-flight download, copies it, and starts Windows. One that runs is
+     * shut down first.
+     */
     fun take(pack: Uri) {
-        val downloading = state is State.Unpacking && (state as State.Unpacking).work == Windows.Work.DOWNLOAD
-        // Off: Android had ended the app while the user was choosing.
-        if (state !is State.Choose && state != State.Off && !downloading) return
+        if (!canChangeImage) return
+        // The page that has asked for the file may be gone before Windows has shut down, and the right to read it with it.
+        runCatching { context.contentResolver.takePersistableUriPermission(pack, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        whenOff { copy(pack) }
+    }
+
+    private fun copy(pack: Uri) {
         val mine = ++round
         windows.cancelDownload()
         SessionService.start(context)
@@ -184,6 +262,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
                     awake.release()
                     choose(e.message ?: "$e")
                 }
+            } finally {
+                runCatching { context.contentResolver.releasePersistableUriPermission(pack, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
         }, "copy").start()
     }
@@ -195,10 +275,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
             val cutOff = windows.copyCutOff()
             if (cutOff) return choose(context.getString(R.string.pack_cut_off))
             if (windows.lacksPack()) {
-                if (!autoDownloadAttempted) {
-                    autoDownloadAttempted = true
-                    return download()
-                }
+                if (!autoDownloadAttempted) return fetch()
                 return choose(null)
             }
             if (windows.hasImageUpdate()) return choose(null)
@@ -322,6 +399,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     private fun stop(byItself: Boolean) {
         end(byItself)
+        next?.let { what ->
+            next = null
+            return what()
+        }
         SessionService.stop(context)
         become(State.Off)
     }

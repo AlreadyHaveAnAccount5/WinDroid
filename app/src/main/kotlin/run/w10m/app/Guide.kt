@@ -5,14 +5,12 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -24,13 +22,15 @@ class Guide(private val activity: Activity, private val limit: ChildLimit, priva
     private val page = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private var computer = false
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private val look = Look(activity)
+
+    private fun dp(n: Int) = look.dp(n)
 
     init {
-        setBackgroundColor(Color.BLACK)
+        background = look.page()
         isFillViewport = true
         visibility = GONE
-        page.setPadding(dp(24), dp(56), dp(24), dp(24))
+        page.setPadding(dp(24), dp(88), dp(24), dp(48))
         addView(page)
     }
 
@@ -47,40 +47,42 @@ class Guide(private val activity: Activity, private val limit: ChildLimit, priva
 
     private fun draw() {
         page.removeAllViews()
-        text(R.string.limit_title, 24f, Color.WHITE, 0).typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-        text(R.string.limit_why, 15f, Color.LTGRAY, 16)
+        text(R.string.limit_title, 23f, R.color.text, 0).typeface = Look.MEDIUM
+        text(R.string.limit_why, 14.5f, R.color.text_soft, 12)
         if (!limit.computerOnly) {
             val seen = limit.developer()
-            text(if (seen) R.string.limit_step1_done else R.string.limit_step1, 18f, if (seen) DONE else Color.WHITE, 28)
+            text(if (seen) R.string.limit_step1_done else R.string.limit_step1, 17f, if (seen) R.color.good else R.color.text, 28).typeface = Look.MEDIUM
             if (!seen) {
-                text(R.string.limit_step1_how, 15f, Color.LTGRAY, 4)
-                button(R.string.limit_about) { open(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number") }
+                text(R.string.limit_step1_how, 14.5f, R.color.text_soft, 4)
+                button(R.string.limit_about, Look.Kind.MAIN) { open(Settings.ACTION_DEVICE_INFO_SETTINGS, "build_number") }
             }
-            text(R.string.limit_step2, 18f, Color.WHITE, 28)
-            text(R.string.limit_step2_how, 15f, Color.LTGRAY, 4)
-            button(R.string.limit_developer) { open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "disable_phantom_process_monitor") }
+            text(R.string.limit_step2, 17f, R.color.text, 28).typeface = Look.MEDIUM
+            text(R.string.limit_step2_how, 14.5f, R.color.text_soft, 4)
+            button(R.string.limit_developer, if (seen) Look.Kind.MAIN else Look.Kind.TONAL) { open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "disable_phantom_process_monitor") }
         }
-        if (limit.computerOnly || computer) commands() else button(R.string.limit_computer) {
+        if (limit.computerOnly || computer) commands() else button(R.string.limit_computer, Look.Kind.TONAL) {
             computer = true
             draw()
         }
-        button(R.string.limit_despite, despite)
-        text(R.string.limit_despite_how, 13f, Color.GRAY, 4)
+        button(R.string.limit_despite, Look.Kind.PLAIN, despite)
+        text(R.string.limit_despite_how, 13f, R.color.text_soft, 4)
     }
 
     private fun commands() {
-        text(if (limit.computerOnly) R.string.limit_computer_only else R.string.limit_computer, 15f, Color.LTGRAY, 24)
-        if (listOf("xiaomi", "redmi", "poco").any { it in Build.MANUFACTURER.lowercase() }) text(R.string.limit_xiaomi, 15f, Color.LTGRAY, 4)
-        text(0, 12f, Color.GREEN, 8).apply {
+        text(if (limit.computerOnly) R.string.limit_computer_only else R.string.limit_computer, 14.5f, R.color.text_soft, 24)
+        if (listOf("xiaomi", "redmi", "poco").any { it in Build.MANUFACTURER.lowercase() }) text(R.string.limit_xiaomi, 14.5f, R.color.text_soft, 4)
+        text(0, 12f, R.color.text, 8).apply {
+            background = look.shape(look.color(R.color.card), 16)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
             text = ChildLimit.COMMANDS
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
         }
-        button(R.string.copy) {
+        button(R.string.copy, Look.Kind.TONAL) {
             activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("adb", ChildLimit.COMMANDS))
             if (Build.VERSION.SDK_INT < 33) Toast.makeText(activity, R.string.copied, Toast.LENGTH_SHORT).show()
         }
-        if (limit.computerOnly) button(R.string.limit_told) {
+        if (limit.computerOnly) button(R.string.limit_told, Look.Kind.MAIN) {
             limit.told = true
             start()
         }
@@ -95,18 +97,13 @@ class Guide(private val activity: Activity, private val limit: ChildLimit, priva
     private fun text(what: Int, size: Float, color: Int, above: Int): TextView = TextView(activity).also {
         if (what != 0) it.setText(what)
         it.textSize = size
-        it.setTextColor(color)
+        it.setTextColor(look.color(color))
         page.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(above) })
     }
 
-    private fun button(what: Int, tap: () -> Unit): View = Button(activity).also {
+    private fun button(what: Int, kind: Look.Kind, tap: () -> Unit): View = look.button(kind).also {
         it.setText(what)
-        it.isAllCaps = false
         it.setOnClickListener { tap() }
-        page.addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(10) })
-    }
-
-    private companion object {
-        val DONE = Color.rgb(0x60, 0xC0, 0x60)
+        page.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
     }
 }
