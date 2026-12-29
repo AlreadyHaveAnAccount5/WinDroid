@@ -42,8 +42,8 @@ import kotlin.math.abs
  */
 class SettingsActivity : Activity() {
     private enum class Page(val title: Int) {
-        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), IMAGE(R.string.settings_section_image),
-        UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
+        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), FILES(R.string.settings_section_transfer),
+        IMAGE(R.string.settings_section_image), UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
     }
 
     private enum class LogSource(val title: Int) { KERNEL(R.string.settings_logs_kernel), UNPACK(R.string.settings_logs_unpack), PREVIOUS(R.string.settings_logs_previous) }
@@ -66,6 +66,11 @@ class SettingsActivity : Activity() {
     private lateinit var systemState: TextView
     private lateinit var power: Button
     private lateinit var graphics: View
+
+    // Files & Windows Apps
+    private lateinit var portalToggle: Toggle
+    private lateinit var portalStatus: TextView
+    private var portalSyncing = false
 
     // Windows' image
     private lateinit var imageState: TextView
@@ -109,7 +114,8 @@ class SettingsActivity : Activity() {
         window.setBackgroundDrawable(ColorDrawable(look.chrome))
 
         pages = mapOf(
-            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
+            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.FILES to filesPage(),
+            Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
         )
         val frame = FrameLayout(this).apply { pages.values.forEach { addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) } }
         val foot = foot()
@@ -151,6 +157,7 @@ class SettingsActivity : Activity() {
         updater.onActivityResumed(this)
         updater.addListener(onUpdate)
         session.watch(onSession)
+        showPortalState()
         if (page == Page.LOGS) main.post(refreshLog)
     }
 
@@ -267,6 +274,7 @@ class SettingsActivity : Activity() {
                 addView(row, look.full(0))
             }
             entry(R.drawable.ic_system, Page.SYSTEM)
+            entry(R.drawable.ic_files, Page.FILES)
             entry(R.drawable.ic_image, Page.IMAGE)
             entry(R.drawable.ic_update, Page.UPDATE)
             entry(R.drawable.ic_log, Page.LOGS)
@@ -286,6 +294,60 @@ class SettingsActivity : Activity() {
                 toggle(R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }
             }
             addView(graphics)
+        }
+    }
+
+    private fun filesPage(): View {
+        val portal = WebPortal.get(this)
+        portalStatus = look.text(13f, look.soft).apply {
+            setOnClickListener {
+                if (portal.running) {
+                    val url = portal.primaryUrl()
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("WinDroid Web Portal", url))
+                    Toast.makeText(this@SettingsActivity, R.string.copied, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        portalToggle = Toggle(this, look, R.string.portal_title, portal.running) { on ->
+            if (portalSyncing) return@Toggle
+            if (on) {
+                if (!portal.start()) {
+                    Toast.makeText(this, R.string.portal_start_failed, Toast.LENGTH_LONG).show()
+                }
+            } else {
+                portal.stop()
+            }
+            showPortalState()
+        }
+        return page(Page.FILES) {
+            heading(R.string.files_title, first = true)
+            addView(look.text(13f, look.soft).apply { setText(R.string.files_settings_subtitle) }, look.full(10))
+            addView(look.button(R.string.files_title) { startActivity(Intent(this@SettingsActivity, FilesActivity::class.java)) }, look.own(12))
+
+            heading(R.string.installer_title)
+            addView(look.text(13f, look.soft).apply { setText(R.string.installer_settings_subtitle) }, look.full(10))
+            addView(look.button(R.string.installer_title) { startActivity(Intent(this@SettingsActivity, InstallActivity::class.java)) }, look.own(12))
+
+            heading(R.string.portal_title)
+            addView(portalToggle, look.own(8))
+            addView(portalStatus, look.full(6))
+        }
+    }
+
+    private fun showPortalState() {
+        val portal = WebPortal.get(this)
+        portalSyncing = true
+        portalToggle.isChecked = portal.running
+        portalSyncing = false
+        if (portal.running) {
+            val urls = portal.urls().joinToString(" · ")
+            portalStatus.setTextColor(look.colors.accent)
+            portalStatus.text = getString(R.string.portal_running_url, urls)
+            tell(Page.FILES, getString(R.string.portal_running_url, portal.primaryUrl()))
+        } else {
+            portalStatus.setTextColor(look.soft)
+            portalStatus.setText(R.string.portal_stopped_hint)
+            tell(Page.FILES, getString(R.string.files_settings_subtitle))
         }
     }
 

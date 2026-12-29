@@ -2,6 +2,13 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.9-beta1
+
+- **Native Microsoft Edge browser restored**: Flight-signed `MicrosoftEdge.appx` is automatically registered and set as the default browser (`http`/`https`/`.htm`/`.html`/`.pdf`) via the bundled `setup.exe` v1.4.0 overlay, with kernel fixes for `SystemCodeIntegrityInformation` (`0x67`), `NtOpenPrivateNamespace` (`STATUS_OBJECT_PATH_NOT_FOUND`), and `NtSetInformationProcess` (`0x3E`/`0x46`/`0x4D`/`0x4E`) so Edge and its `edgehtml.dll`/`chakra.dll` content renderer (`MicrosoftEdgeCP.exe`) launch and load web pages cleanly.
+- **Two-way Windows ↔ Android File Transfer (`FilesActivity`)**: browse `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, and `C:\` directly from WinDroid Settings or launcher shortcut; import multi-file or recursive folders from Android, export to Android `Downloads/WinDroid/`, Save As, Share / Open in Android, rename/delete/mkdir, and one-tap install Windows packages.
+- **Built-in Web Device Portal (`WebPortal`, port 8080)**: on-demand HTTP Device Portal accessible from LAN PCs or locally inside Microsoft Edge (`http://127.0.0.1:8080`) for two-way file transfer, package sideloading with live status polling, and kernel log viewing.
+- **Universal Windows 10 Mobile App Installer (`InstallActivity` + `AppInstaller` + `setup.exe install-queue`)**: supports `.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`/`.crt`, and `.zip` packages — including unsigned and debug-signed builds — with Developer Mode loose registration fallback, automatic `MinVersion` clamping to `10.0.15254.0`, `MaxUnsignedApp` limit removal, auto-dependency & `.cer` certificate installation, plus Android `ACTION_VIEW` file-click and `ACTION_SEND` Share-to-Windows integration.
+
 ## 0.7.8
 
 - **The app's own pages look and work like Windows 10 Mobile's Settings**: a list of pages with the back and Start buttons at the bottom, the same switches, buttons, dialogs, dots and page changes, for Settings, the download, "Windows is off", errors, and the page about Android's process limit. They are light or dark and in the accent colour as chosen in Windows (Settings > Personalization), and follow a change there at once. The fonts are Windows' own, read from its installed drive; before that they are Android's.

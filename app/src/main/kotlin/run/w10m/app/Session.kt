@@ -428,6 +428,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
         process = null
     }
 
+    /** Triggers `setup.exe install-queue` inside the running Windows session to process queued app installs. */
+    fun triggerInstallQueue(): Boolean {
+        val l = link ?: return false
+        if (state != State.Running) return false
+        l.start("--no-console\t--system\tC:\\Programs\\W10M\\setup.exe\tinstall-queue")
+        return true
+    }
+
     override fun onFrame(frame: Frame, part: Rect?) {
         val first = this.frame == null
         this.frame = frame
@@ -436,6 +444,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
             if (state != State.Starting) return@post
             become(State.Running)
             windows.toStart().forEach { link?.start(it) }
+            if (AppInstaller.hasPendingJobs(context)) triggerInstallQueue()
         }
     }
 
