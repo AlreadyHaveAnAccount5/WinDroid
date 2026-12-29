@@ -441,6 +441,7 @@ struct Display {
     std::atomic<u32> accounts{0};  // nt/accounts.cpp: kAccounts...
     std::atomic<u32> theme{0};     // the visual style: 1 wanted, 2 being loaded, 3 done
     std::atomic<u32> ending{0};    // the session: 1 shut down, 2 restart
+    std::atomic<u64> colors{0};    // nt/colors.cpp: 1 << 32, 1 << 24 if light, and the accent as 0xRRGGBB; 0: not known
     std::atomic<u32> said{0};      // `message` is for the display
     char message[4096];
 };

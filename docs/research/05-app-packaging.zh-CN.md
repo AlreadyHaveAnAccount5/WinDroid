@@ -155,7 +155,10 @@ PocketNT 对 0x200 的文件另存一份按页对齐的副本（`<root>.images`�
 | `Windows.kt` | 解包器与内核进程、日志、清理残留进程 |
 | `Link.kt` | PocketNT 会话协议（抽象套接字、memfd 帧、文本行） |
 | `Screen.kt` | SurfaceView；把帧中变化的部分交给 `crates/w10m-screen` 画；触摸 |
-| `MainActivity.kt` | 进度、错误与重试、日志浮层、返回键（发送 `VK_BROWSER_BACK`） |
+| `MainActivity.kt` | Windows 的画面、它周围的页面、返回键（发送 `VK_BROWSER_BACK`） |
+| `Panel.kt`、`Guide.kt` | 代替 Windows 显示的页面：进度、已关机、错误与重试；Android 的进程数限制 |
+| `SettingsActivity.kt`、`Ask.kt` | 应用的设置和日志；对话框 |
+| `Look.kt` | 以上各页的样子：Windows 10 Mobile 的尺寸、颜色、字体和控件（第 5.1 节） |
 | `SessionService.kt` | 前台服务；通知里说明正在解压、恢复、更新，或 Windows 正在设置自己（这时没有“关机”按钮） |
 
 无第三方 Java 依赖。内核文件名沿用 `libpocketnt.so`、`libpntgpu.so`、`libpntsound.so`，因为内核按这些名字寻找同伴。
@@ -213,6 +216,27 @@ adb shell run-as run.w10m.app cat files/kernel.log
 | 沙盒特有的失败 | 只看到一处：监听 135 端口被拒绝，没有看到后果 |
 | dwm | 首次测试以 0x88980003 退出，与 adb shell 下相同。换上修复后的内核、补回 HWRPanel.dll、屏幕固定为 1440×2560 后，装入 131 个模块和 win32kbase.sys，停在“没有显示器” |
 
+
+### 5.1 应用自己的页面与 Windows 一致
+
+尺寸和颜色取自虚拟机里 Windows 自己的“设置”和对话框的截图，亮色、暗色都量过（宽 1080 像素时 1 epx = 3 像素）[实测]：
+
+| 部分 | 数值 |
+|---|---|
+| 标题栏 | 48 epx，#171717 / #F2F2F2（暗 / 亮），图标 24，标题 15 半粗 |
+| 列表行 | 64 epx，图标 32、强调色，标题 15，下面一行 13、60 % 不透明；按下时为文字颜色的 20 % |
+| 按钮 | 32 epx，文字颜色的 20 %，无边框；按下时 40 %，并略微缩小 |
+| 开关 | 44 × 20 epx，边框 2，圆点 10；打开时为强调色加白点；右侧写“开”或“关”，名称在上方 |
+| 对话框 | 与屏幕同宽、居中，#393939 / #E6E6E6，1 epx 强调色边框，两个等宽按钮 |
+| 底栏 | 48 epx，#000000 / #CCCCCC |
+
+- **颜色**：Windows 存在 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Theme`：`CurrentTheme`（0 亮、1 暗）、`CurrentAccent`，
+  具体颜色在 `Themes\<主题>\Accents\<n>\Color`。内核在启动时以及那里的值被设置时读取（`nt/colors.cpp`），会话主机用一行
+  `t <亮> <强调色>` 告诉应用。应用保存最后一次的结果，因为它的页面多半在 Windows 关着时才看得到。第一次收到之前用暗色加蓝色，
+  也就是镜像自己的默认值。在 Windows 的“设置”里改动后，应用立即跟着变【实测】。
+- **字体**：Segoe UI 和微软雅黑属于微软，APK 里没有。应用从已安装的盘（`Windows\Fonts`）读取；还没有盘时用 Android 的字体。
+- **图标**是我们自己画的。
+- 返回和开始旁边没有搜索键：对应的 `VK_BROWSER_SEARCH` 在这里不起作用（`08-input.md`）。
 
 ## 6. 还没有证实的
 

@@ -1,7 +1,7 @@
 package run.w10m.app
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.DialogInterface
@@ -61,7 +61,7 @@ class AppUpdater private constructor(private val app: Context) {
     private var awaitingInstallPermission = false
     private var updatedTo: String? = null
     private var foreground: Activity? = null
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private var dialogOwner: Activity? = null
 
     /** True while SettingsActivity is in front (shows status & Install button directly). */
@@ -337,13 +337,10 @@ class AppUpdater private constructor(private val app: Context) {
             )
         }
         dialogOwner = activity
-        val shown = AlertDialog.Builder(activity)
-            .setTitle(activity.getString(R.string.update_prompt_title, update.versionName))
-            .setMessage(message)
-            .setPositiveButton(R.string.update_action_install) { _, _ -> install(activity) }
-            .setNegativeButton(R.string.update_action_later) { _, _ -> snooze(update) }
-            .setOnCancelListener { snooze(update) }
-            .create()
+        val shown = Ask(
+            activity, activity.getString(R.string.update_prompt_title, update.versionName), message,
+            R.string.update_action_install, R.string.update_action_later, refused = { snooze(update) },
+        ) { install(activity) }
         shown.setOnDismissListener { closed: DialogInterface ->
             if (dialog === closed) {
                 dialog = null

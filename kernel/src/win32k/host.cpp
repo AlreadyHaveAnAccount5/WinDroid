@@ -11,6 +11,7 @@
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
 //                     a 1                                    a program records: the microphone is needed
 //                     s <verb> <path or address>             Android is to open or share a file
+//                     t <light> <accent>                     Windows' colours: 1 or 0, and 0xRRGGBB as a number
 //                     x <restart>                            the session has ended
 //   from it:          input lines (input.cpp), and
 //                     r<TAB>program<TAB>argument...          starts a program
@@ -131,6 +132,7 @@ struct Client {
     bool hidden = false;
     std::string pending;     // an icon asked for
     CameraTold camera;
+    u64 colors = 0;          // as it was told
     int sound = -1;          // whether something plays, as it was told; -1: it does not have the memory for sound yet
     std::atomic<int> louder = 0;  // presses of "volume up" that Windows can do nothing with
     // Only the composing thread uses these.
@@ -463,6 +465,12 @@ void tell_camera(Client& c) {
         else say(c, line);
 }
 
+// Light or dark, and the accent colour (nt/colors.hpp).
+void tell_colors(Client& c) {
+    const u64 now = display().colors;
+    if (std::exchange(c.colors, now) != now) say(c, numbers('t', {static_cast<i32>(now >> 24 & 1), static_cast<i32>(now & 0xFFFFFF)}));
+}
+
 // Gives the screen and the views the sizes they are to have.
 void arrange(std::vector<std::shared_ptr<Client>>& all) {
     static std::vector<std::shared_ptr<Client>> before;
@@ -575,6 +583,7 @@ bool signalled(const char16_t* event) {
                 if (!c->known) continue;
                 if (!c->view && !c->fresh) tell_sound(*c);
                 if (!c->view && !c->fresh) tell_camera(*c);
+                if (!c->view && !c->fresh) tell_colors(*c);
                 Rect part = c->view ? intersect(dirty, Rect{0, 0, c->frame_w, c->frame_h}) : dirty;
                 if (c->view && c->frame && !part.empty()) {
                     g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};

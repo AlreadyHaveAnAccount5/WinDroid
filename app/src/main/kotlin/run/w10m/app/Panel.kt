@@ -7,64 +7,77 @@ import android.graphics.Typeface
 import android.graphics.text.LineBreaker
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
-import android.widget.FrameLayout
+import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** What is seen while Windows is not there: how far it is, what went wrong, or that it is off. One picture, one line, at most three buttons. */
+/**
+ * What is seen while Windows is not there: how far it is, what went wrong, or that it is off. As Windows shows itself when a
+ * phone starts: its sign in the middle, the running dots or a line of progress below, and what there is to decide at the foot.
+ */
 @SuppressLint("ViewConstructor")
-class Panel(activity: Activity, private val session: Session, private val import: () -> Unit, private val logs: () -> Unit) : ScrollView(activity) {
-    private val look = Look(activity)
-    private val ring = Ring(activity, look)
-    private val logo = look.icon(R.drawable.ic_tiles, R.color.accent)
-    private val percent = look.text(38f, medium = true).apply { gravity = Gravity.CENTER }
-    private val title = look.text(23f, medium = true).apply { gravity = Gravity.CENTER }
-    private val amount = look.text(15f, medium = true).apply { gravity = Gravity.CENTER }
-    private val pace = look.text(14f, R.color.text_soft).apply { gravity = Gravity.CENTER }
-    private val hint = look.text(14.5f, R.color.text_soft).apply {
-        gravity = Gravity.CENTER
-        breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
-        setLineSpacing(0f, 1.2f)
-    }
-    private val detail = look.text(11f, R.color.text_soft).apply {
+class Panel(activity: Activity, private val look: Look, private val session: Session, private val import: () -> Unit, private val logs: () -> Unit) : ScrollView(activity) {
+    private val above = View(activity)
+    private val logo = look.icon(R.drawable.ic_tiles, look.colors.accent)
+    private val title = look.text(24f, face = Look.Face.LIGHT).centred()
+    private val bar = Bar(activity, look)
+    private val percent = look.text().centred()
+    private val amount = look.text(13f, look.soft).centred()
+    private val pace = look.text(13f, look.soft).centred()
+    private val dots = Dots(activity, look)
+    private val hint = look.text(15f, look.soft).centred()
+    private val detail = look.text(11f, look.soft).apply {
         typeface = Typeface.MONOSPACE
-        background = look.shape(look.color(R.color.card), 16)
-        val p = look.dp(14)
+        setBackgroundColor(look.chrome)
+        val p = look.epx(12)
         setPadding(p, p, p, p)
         setTextIsSelectable(true)
     }
-    private val first = look.button(Look.Kind.MAIN)
-    private val second = look.button(Look.Kind.TONAL)
-    private val third = look.button(Look.Kind.PLAIN)
+    private val first = look.button()
+    private val second = look.button()
+    private val third = look.link(R.string.skip_update) {}
+
+    private fun TextView.centred() = apply {
+        gravity = Gravity.CENTER
+        breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
+    }
 
     init {
-        background = look.page()
+        setBackgroundColor(look.back)
         isFillViewport = true
-        val dp = look::dp
         val body = look.column().apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(32), dp(72), dp(32), dp(48))
-            addView(FrameLayout(activity).apply {
-                addView(ring, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                addView(logo, FrameLayout.LayoutParams(dp(68), dp(68), Gravity.CENTER))
-                addView(percent, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
-            }, LinearLayout.LayoutParams(dp(176), dp(176)))
-            fun line(v: View, above: Int) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(above) })
-            line(title, 32)
-            line(amount, 12)
-            line(pace, 4)
-            line(hint, 12)
-            line(detail, 20)
-            addView(View(activity), LinearLayout.LayoutParams(1, dp(28)))
-            // Not as wide as a tablet.
-            val width = minOf(dp(320), resources.displayMetrics.widthPixels - dp(64))
-            for (b in listOf(first, second, third)) addView(b, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = dp(10) })
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(look.epx(24), look.epx(88), look.epx(24), look.epx(24))
+            addView(above, LinearLayout.LayoutParams(1, 0))
+            addView(logo, LinearLayout.LayoutParams(look.epx(80), look.epx(80)))
+            addView(title, look.full(32))
+            addView(bar, look.full(24).apply {
+                marginStart = look.epx(12)
+                marginEnd = look.epx(12)
+            })
+            addView(percent, look.full(12))
+            addView(amount, look.full(6))
+            addView(pace, look.full(4))
+            addView(hint, look.full(12))
+            addView(dots, LinearLayout.LayoutParams(look.epx(40), look.epx(40)).apply { topMargin = look.epx(32) })
+            addView(detail, look.full(16))
+            addView(View(activity), LinearLayout.LayoutParams(1, look.epx(24), 1f))
+            addView(look.pair(first, second), look.full(0))
+            addView(third, look.own(8))
         }
         addView(body)
+        setOnApplyWindowInsetsListener { _, insets ->
+            val bottom = insets.getInsets(WindowInsets.Type.systemBars()).bottom
+            body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, look.epx(24) + bottom)
+            insets
+        }
+    }
+
+    /** The sign stays where it is, whatever comes below it: in the upper third. */
+    override fun onMeasure(w: Int, h: Int) {
+        above.layoutParams.height = MeasureSpec.getSize(h) * 16 / 100
+        super.onMeasure(w, h)
     }
 
     private fun write(view: TextView, text: CharSequence?) {
@@ -72,7 +85,7 @@ class Panel(activity: Activity, private val session: Session, private val import
         if (view.text.toString() != text.toString()) view.text = text
     }
 
-    private fun button(button: Button, text: Int?, tap: () -> Unit = {}) {
+    private fun button(button: TextView, text: Int?, tap: () -> Unit = {}) {
         button.visibility = if (text == null) GONE else VISIBLE
         if (text != null) button.setText(text)
         button.setOnClickListener { tap() }
@@ -80,18 +93,19 @@ class Panel(activity: Activity, private val session: Session, private val import
 
     fun show(s: Session.State) {
         val c = context
-        val done = (s as? Session.State.Unpacking)?.done
-        val busy = s is Session.State.Unpacking || s == Session.State.Starting || s == Session.State.Closing
-        ring.show(if (busy) Ring.Shows.PROGRESS else Ring.Shows.NOTHING, done)
-        logo.visibility = if (done == null) VISIBLE else GONE
-        logo.imageTintList = ColorStateList.valueOf(
-            look.color(if (s is Session.State.Failed) R.color.bad else if (s == Session.State.Off) R.color.text_soft else R.color.accent),
-        )
-        write(percent, done?.let { "${(it * 100).toInt()}%" })
-        write(amount, (s as? Session.State.Unpacking)?.amount)
-        write(pace, (s as? Session.State.Unpacking)?.pace)
-        // Its line is kept free until the pace is known, or everything would move then.
-        if ((s as? Session.State.Unpacking)?.work == Windows.Work.DOWNLOAD && s.pace == null) pace.visibility = INVISIBLE
+        val work = s as? Session.State.Unpacking
+        val busy = work != null || s == Session.State.Starting || s == Session.State.Closing
+        logo.imageTintList = ColorStateList.valueOf(if (busy) look.colors.accent else look.part(0.4f))
+        // Nobody can say yet how much it is: the dots run through the line, which is there already.
+        val line = work != null && (work.done != null || work.work == Windows.Work.DOWNLOAD)
+        bar.visibility = if (line) VISIBLE else GONE
+        bar.done = work?.done
+        dots.visibility = if (busy && !line) VISIBLE else GONE
+        write(percent, work?.done?.let { "${(it * 100).toInt()}%" })
+        write(amount, work?.amount)
+        write(pace, work?.pace)
+        // Their lines are kept free until they are known, or everything would move then.
+        if (work?.work == Windows.Work.DOWNLOAD) for (v in listOf(percent, pace)) if (v.visibility == GONE) v.visibility = INVISIBLE
         write(detail, null)
         button(first, null)
         button(second, null)
@@ -101,8 +115,8 @@ class Panel(activity: Activity, private val session: Session, private val import
                 write(title, c.getString(s.work.title))
                 write(hint, c.getString(s.work.hint))
                 if (s.work == Windows.Work.DOWNLOAD) {
+                    button(first, R.string.pick, import)
                     button(second, R.string.cancel_download, session::cancelDownload)
-                    button(third, R.string.pick, import)
                 }
             }
             Session.State.Starting -> {

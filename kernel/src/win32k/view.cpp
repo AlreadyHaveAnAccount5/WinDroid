@@ -20,7 +20,7 @@ i32 screen_h() { return display().h; }
 
 namespace {
 
-// The desktop's own picture, until a program paints it: a plain blue, a little darker towards the bottom.
+// The desktop's own picture, until a program paints it: black, as a phone is that starts. The app's page before it is black too.
 void paint_background(i32 w, i32 h) {
     Display& d = display();
     const u64 size = u64(w) * u64(h) * 4;
@@ -28,10 +28,7 @@ void paint_background(i32 w, i32 h) {
         d.background = shm_alloc(size);
         d.background_size = size;
     }
-    for (i32 y = 0; y < h; ++y) {
-        u32 k = static_cast<u32>(y * 40 / h);
-        std::fill_n(gp<u32>(d.background) + size_t(y) * w, w, 0x000A3A8A - 0x000100 * (k / 2) - k);
-    }
+    std::fill_n(gp<u32>(d.background), size_t(w) * h, 0u);
 }
 
 }  // namespace

@@ -1,13 +1,14 @@
 package run.w10m.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,71 +18,74 @@ import android.text.TextUtils
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
-import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import kotlin.math.abs
 
 /**
  * The app's settings, opened from the launcher icon's long-press shortcut (`res/xml/shortcuts.xml`, patterned after
- * `tiann/iDroid`) or by the menu button over Windows: how Windows is, its image, the app's own updates, drawing by the GPU,
- * and the logs on a page of their own.
+ * `tiann/iDroid`) or by the menu button over Windows. They are made as Windows' own are: a list of pages, and on each page
+ * headings with what belongs to them; at the foot Windows' buttons, Back and Start.
  */
 class SettingsActivity : Activity() {
-    private enum class LogSource { KERNEL, UNPACK, PREVIOUS }
+    private enum class Page(val title: Int) {
+        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), IMAGE(R.string.settings_section_image),
+        UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
+    }
+
+    private enum class LogSource(val title: Int) { KERNEL(R.string.settings_logs_kernel), UNPACK(R.string.settings_logs_unpack), PREVIOUS(R.string.settings_logs_previous) }
 
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
     private lateinit var look: Look
     private val main = Handler(Looper.getMainLooper())
 
-    private var logs = false
+    private lateinit var pages: Map<Page, View>
+    private var page = Page.LIST
     private var logSource = LogSource.KERNEL
     private var detailed = false
 
-    private lateinit var title: TextView
-    private lateinit var copy: View
-    private lateinit var settingsPage: ScrollView
-    private lateinit var logsPage: LinearLayout
+    /** What the list says about each page. */
+    private val about = HashMap<Page, TextView>()
 
-    // How Windows is
-    private lateinit var stateDot: View
-    private lateinit var stateText: TextView
+    // System
+    private lateinit var systemBusy: Bar
+    private lateinit var systemState: TextView
     private lateinit var power: Button
+    private lateinit var graphics: View
 
-    // Its image
-    private lateinit var imageVersion: TextView
-    private lateinit var imageChip: TextView
-    private lateinit var imageHint: TextView
-    private lateinit var imageBar: ProgressBar
+    // Windows' image
+    private lateinit var imageState: TextView
+    private lateinit var imagePace: TextView
+    private lateinit var imageBar: Bar
     private lateinit var imageDownload: Button
+    private lateinit var imageFile: View
     private lateinit var imagePick: Button
+    private lateinit var imageVersion: TextView
+    private lateinit var imageMore: Button
     private lateinit var imageDetails: LinearLayout
-    private lateinit var imageDetailsArrow: ImageView
 
     // The app's updates
-    private lateinit var updateText: TextView
-    private lateinit var updateCheck: Button
-    private lateinit var updateMore: LinearLayout
-    private lateinit var updateBar: ProgressBar
+    private lateinit var updateState: TextView
+    private lateinit var updateBar: Bar
     private lateinit var updateNotes: TextView
     private lateinit var updateGo: Button
 
-    // The rest
-    private lateinit var gpuRow: View
-    private lateinit var logsAbout: TextView
-
-    // The page of the logs
-    private lateinit var tabs: Map<LogSource, TextView>
+    // The logs
+    private lateinit var tabs: Map<LogSource, View>
     private lateinit var logScroll: ScrollView
     private lateinit var logText: TextView
 
@@ -94,7 +98,7 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun dp(n: Int) = look.dp(n)
+    private fun epx(n: Int) = look.epx(n)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,41 +106,52 @@ class SettingsActivity : Activity() {
         updater = AppUpdater.get(this)
         updater.onAppStart()
         look = Look(this)
+        window.setBackgroundDrawable(ColorDrawable(look.chrome))
 
-        settingsPage = settingsPage()
-        logsPage = logsPage()
-        val header = header()
-        val root = look.column().apply {
-            background = look.page()
-            addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(settingsPage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(logsPage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        pages = mapOf(
+            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
+        )
+        val frame = FrameLayout(this).apply { pages.values.forEach { addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) } }
+        val foot = foot()
+        setContentView(look.column().apply {
+            addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(foot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                header.setPadding(bars.left + dp(8), bars.top + dp(6), bars.right + dp(8), dp(6))
-                settingsPage.setPadding(bars.left, 0, bars.right, bars.bottom)
-                logsPage.setPadding(bars.left, 0, bars.right, bars.bottom)
+                frame.setPadding(bars.left, bars.top, bars.right, 0)
+                foot.setPadding(bars.left + epx(12), 0, bars.right + epx(12), bars.bottom)
                 insets
             }
-        }
-        setContentView(root)
+        })
         Look.bars(this)
+        Look.dress(this, look.colors.light)
+        // Windows' own buttons are there in its place.
+        window.insetsController?.apply {
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsets.Type.navigationBars())
+        }
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
-        show(logs = if (savedInstanceState != null) savedInstanceState.getBoolean(LOGS) else intent.getStringExtra(PAGE) == LOGS)
+        page = savedInstanceState?.getString(PAGE)?.let(Page::valueOf) ?: asked()
+        pages.forEach { (which, view) -> view.visibility = if (which == page) View.VISIBLE else View.GONE }
+        opened()
     }
+
+    /** The page that the activity was opened for. */
+    private fun asked() = if (intent.getStringExtra(PAGE) == LOGS) Page.LOGS else Page.LIST
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putBoolean(LOGS, logs)
+        out.putString(PAGE, page.name)
     }
 
     override fun onResume() {
         super.onResume()
+        if (look.old()) return recreate()
         updater.settingsInFront = true
         updater.onActivityResumed(this)
         updater.addListener(onUpdate)
         session.watch(onSession)
-        if (logs) main.post(refreshLog)
+        if (page == Page.LOGS) main.post(refreshLog)
     }
 
     override fun onPause() {
@@ -154,20 +169,22 @@ class SettingsActivity : Activity() {
         super.onDestroy()
     }
 
-    /** The logs are a page behind the settings, unless they were asked for from elsewhere. */
-    private fun back() = if (logs && intent.getStringExtra(PAGE) != LOGS) show(logs = false) else finish()
+    /** From a page to the list, unless the page was asked for from elsewhere. */
+    private fun back() = if (page != asked()) go(Page.LIST) else finish()
 
     @Deprecated("Only called before Android 13")
     override fun onBackPressed() = back()
 
-    private fun show(logs: Boolean) {
-        this.logs = logs
-        settingsPage.visibility = if (logs) View.GONE else View.VISIBLE
-        logsPage.visibility = if (logs) View.VISIBLE else View.GONE
-        copy.visibility = if (logs) View.VISIBLE else View.INVISIBLE
-        title.setText(if (logs) R.string.log else R.string.settings_title)
+    private fun go(to: Page) {
+        if (to == page) return
+        look.turn(pages.getValue(page), pages.getValue(to), deeper = to != Page.LIST)
+        page = to
+        opened()
+    }
+
+    private fun opened() {
         main.removeCallbacks(refreshLog)
-        if (logs) {
+        if (page == Page.LOGS) {
             chooseLog()
             main.postDelayed(refreshLog, 1000)
         } else {
@@ -175,262 +192,268 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** To the page that shows how far Windows is, or Windows. */
-    private fun openWindows() {
+    /** To the page that shows how far Windows is, or Windows, as the user has left it or with its Start screen. */
+    private fun openWindows(startScreen: Boolean = false) {
         session.stayOff = false
+        if (startScreen && session.state == Session.State.Running) {
+            session.link?.key(0x5B, true) // VK_LWIN
+            session.link?.key(0x5B, false)
+        }
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         finish()
     }
 
-    // ── What the page is made of ────────────────────────────────────────────
+    // ── What the pages are made of ──────────────────────────────────────────
 
-    private fun header() = look.row().apply {
-        addView(look.iconButton(R.drawable.ic_back, R.string.back, ::back))
-        title = look.text(20f, medium = true)
-        addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        copy = look.iconButton(R.drawable.ic_copy, R.string.copy, ::copyLog)
-        addView(copy)
-    }
-
-    private fun settingsPage(): ScrollView {
-        val body = look.column().apply {
-            setPadding(dp(16), dp(6), dp(16), dp(28))
-            addView(windowsCard())
-            heading(R.string.settings_section_image)
-            addView(imageCard())
-            heading(R.string.settings_section_update)
-            addView(updateCard())
-            heading(R.string.settings_section_tools)
-            addView(toolsCard())
-        }
-        return ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            addView(body)
-        }
-    }
-
-    private fun LinearLayout.heading(what: Int) = addView(
-        look.text(13f, R.color.text_soft, medium = true).apply {
-            setText(what)
+    private fun header(what: Page) = look.row().apply {
+        setBackgroundColor(look.chrome)
+        minimumHeight = epx(48)
+        addView(look.icon(R.drawable.ic_settings, look.colors.accent), LinearLayout.LayoutParams(epx(24), epx(24)).apply { marginStart = epx(12) })
+        addView(look.text(face = Look.Face.SEMIBOLD).apply {
+            setText(what.title)
             isAccessibilityHeading = true
-            setPadding(dp(6), dp(22), dp(6), dp(8))
-        },
-    )
-
-    private fun LinearLayout.line(start: Int = 16) = addView(
-        View(context).apply { setBackgroundColor(look.color(R.color.line)) },
-        LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1) / 2)).apply {
-            marginStart = dp(start)
-            marginEnd = dp(16)
-        },
-    )
-
-    private fun full(above: Int) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(above) }
-
-    private fun windowsCard() = look.row().apply {
-        background = look.gradient(R.color.hero_start, R.color.hero_end, Look.CARD, across = true)
-        setPadding(dp(16), dp(18), dp(16), dp(18))
-        addView(look.icon(R.drawable.ic_tiles, R.color.accent).apply {
-            background = look.shape(look.color(R.color.card), 16)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }, LinearLayout.LayoutParams(dp(52), dp(52)))
-        stateDot = View(context)
-        stateText = look.text(13.5f, R.color.text_soft)
-        addView(look.column().apply {
-            addView(look.text(18f, medium = true).apply { setText(R.string.app_name) })
-            addView(look.row().apply {
-                addView(stateDot, LinearLayout.LayoutParams(dp(8), dp(8)))
-                addView(stateText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
-            }, full(3))
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(14) })
-        power = look.button(Look.Kind.MAIN, small = true)
-        addView(power, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = epx(11) })
     }
 
-    private fun imageCard() = look.card().apply {
-        imageVersion = look.text(16f, medium = true)
-        imageChip = look.chip()
-        imageHint = look.text(13f, R.color.text_soft).apply { setLineSpacing(0f, 1.15f) }
-        imageBar = look.bar()
-        imageDownload = look.button(Look.Kind.MAIN).apply { setOnClickListener { askDownload() } }
-        imagePick = look.button(Look.Kind.TONAL).apply {
-            setText(R.string.pick)
-            setOnClickListener { pick() }
-        }
-        addView(look.column().apply {
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            addView(look.row().apply {
-                addView(imageVersion, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(imageChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
-            })
-            addView(imageHint, full(6))
-            addView(imageBar, full(8))
-            addView(imageDownload, full(16))
-            addView(imagePick, full(10))
-        })
-        line()
-        imageDetailsArrow = look.icon(R.drawable.ic_down, R.color.text_soft)
-        addView(look.row().apply {
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = look.ripple(null, 0)
-            addView(look.text(14f, R.color.text_soft).apply { setText(R.string.image_details) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(imageDetailsArrow, LinearLayout.LayoutParams(dp(20), dp(20)))
-            setOnClickListener {
-                detailed = !detailed
-                imageDetailsArrow.animate().rotation(if (detailed) 180f else 0f).setDuration(180)
-                showDetails()
+    /**
+     * Two of the buttons that Windows has below its screen, where it has them and for what it has them. The third is for its
+     * search, which no key from outside opens (08-input.md).
+     */
+    private fun foot() = look.row().apply {
+        setBackgroundColor(look.foot)
+        val color = if (look.colors.light) look.fore else look.part(0.75f)
+        fun cell(what: View) = addView(what, LinearLayout.LayoutParams(0, epx(48), 1f))
+        cell(look.iconButton(R.drawable.ic_back, R.string.back, color, ::back))
+        cell(look.iconButton(R.drawable.ic_tiles, R.string.key_start, color) { openWindows(startScreen = true) })
+        cell(View(context))
+    }
+
+    /** Headings, and what belongs to them. [busy] runs along below the title. */
+    private fun page(what: Page, busy: Bar? = null, fill: LinearLayout.() -> Unit) = look.column().apply {
+        setBackgroundColor(look.back)
+        isClickable = true // what is under it must not be tapped as they change places
+        addView(header(what))
+        addView(FrameLayout(context).apply {
+            addView(look.scroll(look.column().apply {
+                setPadding(epx(12), 0, epx(12), epx(36))
+                fill()
+            }).apply { isFillViewport = false })
+            if (busy != null) addView(busy, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    private fun LinearLayout.heading(what: Int, first: Boolean = false) = addView(look.heading(getString(what)), look.full(if (first) 22 else 36))
+
+    private fun LinearLayout.toggle(what: Int, about: Int, on: Boolean, turned: (Boolean) -> Unit) {
+        addView(look.text().apply {
+            setText(what)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO // the switch says it
+        }, look.full(12))
+        addView(Toggle(context, look, what, on, turned), look.own(2))
+        addView(look.text(13f, look.soft).apply { setText(about) }, look.full(4))
+    }
+
+    private fun line(what: Int, value: String) = getString(R.string.settings_line, getString(what), value)
+
+    private fun listPage() = look.column().apply {
+        setBackgroundColor(look.chrome)
+        isClickable = true
+        addView(header(Page.LIST))
+        addView(look.scroll(look.column().apply {
+            setPadding(0, epx(8), 0, epx(24))
+            fun entry(icon: Int, to: Page) {
+                val (row, text) = look.entry(icon, to.title) { go(to) }
+                about[to] = text
+                addView(row, look.full(0))
             }
-        })
-        imageDetails = look.column().apply { setPadding(dp(16), 0, dp(16), dp(14)) }
-        addView(imageDetails)
+            entry(R.drawable.ic_system, Page.SYSTEM)
+            entry(R.drawable.ic_image, Page.IMAGE)
+            entry(R.drawable.ic_update, Page.UPDATE)
+            entry(R.drawable.ic_log, Page.LOGS)
+        }), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
 
-    private fun updateCard() = look.card().apply {
-        updateCheck = look.button(Look.Kind.TONAL, small = true).apply { setOnClickListener { updater.checkNow() } }
-        val name = "${updater.installedVersionName} (${updater.installedVersionCode})${if (BuildConfig.DEBUG) " · debug" else ""}"
-        val (row, about) = look.entry(R.drawable.ic_update, R.string.app_name, "", updateCheck, null)
-        ((about.parent as LinearLayout).getChildAt(0) as TextView).text = getString(R.string.settings_version, name)
-        updateText = about
-        addView(row)
+    private fun systemPage(): View {
+        systemBusy = Bar(this, look)
+        systemState = look.text()
+        power = look.button()
+        return page(Page.SYSTEM, systemBusy) {
+            heading(R.string.channel, first = true)
+            addView(systemState, look.full(12))
+            addView(power, look.own(14))
+            graphics = look.column().apply {
+                heading(R.string.settings_graphics)
+                toggle(R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }
+            }
+            addView(graphics)
+        }
+    }
 
-        updateBar = look.bar()
-        updateNotes = look.text(13f, R.color.text_soft).apply {
-            background = look.shape(look.color(R.color.page_bottom), 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setLineSpacing(0f, 1.2f)
+    private fun imagePage(): View {
+        imageState = look.text()
+        imagePace = look.text(13f, look.soft)
+        imageBar = Bar(this, look)
+        imageDownload = look.button { askDownload() }
+        imagePick = look.button(R.string.pick) { pick() }
+        imageVersion = look.text()
+        imageDetails = look.column()
+        imageMore = look.button(R.string.image_details) {
+            detailed = true
+            showDetails()
+        }
+        return page(Page.IMAGE) {
+            heading(R.string.image_section_update, first = true)
+            addView(imageState, look.full(12))
+            addView(imageBar, look.full(14))
+            addView(imagePace, look.full(8))
+            addView(imageDownload, look.own(14))
+            imageFile = look.column().apply {
+                heading(R.string.image_section_file)
+                addView(look.text().apply { setText(R.string.image_file_about) }, look.full(12))
+                addView(imagePick, look.own(14))
+            }
+            addView(imageFile)
+            heading(R.string.image_section_about)
+            addView(imageVersion, look.full(12))
+            addView(imageDetails)
+            addView(imageMore, look.own(14))
+        }
+    }
+
+    private fun updatePage(): View {
+        updateState = look.text()
+        updateBar = Bar(this, look)
+        updateNotes = look.text(13f, look.soft).apply {
             // The button below is to be seen without moving the page. A tap shows the rest.
             maxLines = NOTES
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { maxLines = if (maxLines == NOTES) Int.MAX_VALUE else NOTES }
         }
-        updateGo = look.button(Look.Kind.MAIN)
-        updateMore = look.column().apply {
-            setPadding(dp(16), 0, dp(16), dp(16))
-            addView(updateBar, full(0))
-            addView(updateNotes, full(6))
-            addView(updateGo, full(12))
+        updateGo = look.button()
+        return page(Page.UPDATE) {
+            heading(R.string.update_section_state, first = true)
+            addView(updateState, look.full(12))
+            addView(updateBar, look.full(14))
+            addView(updateNotes, look.full(8))
+            addView(updateGo, look.own(14))
+            heading(R.string.update_section_settings)
+            toggle(R.string.settings_auto_update, R.string.settings_auto_update_about, updater.autoUpdateEnabled) { on ->
+                updater.autoUpdateEnabled = on
+                if (on) updater.checkIfDue()
+            }
+            heading(R.string.update_section_about)
+            val version = "${updater.installedVersionName} (${updater.installedVersionCode})${if (BuildConfig.DEBUG) " · debug" else ""}"
+            addView(look.text().apply { text = getString(R.string.settings_version, version) }, look.full(12))
         }
-        addView(updateMore)
-        line(start = 68)
-        addView(look.switchRow(R.drawable.ic_auto, R.string.settings_auto_update, R.string.settings_auto_update_about, updater.autoUpdateEnabled) { on ->
-            updater.autoUpdateEnabled = on
-            if (on) updater.checkIfDue()
-        }.first)
-    }
-
-    private fun toolsCard() = look.card().apply {
-        gpuRow = look.column().apply {
-            addView(look.switchRow(R.drawable.ic_gpu, R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }.first)
-            line(start = 68)
-        }
-        addView(gpuRow)
-        val (row, about) = look.entry(R.drawable.ic_log, R.string.settings_view_logs, "", look.icon(R.drawable.ic_next, R.color.text_soft).apply {
-            minimumWidth = dp(20)
-            minimumHeight = dp(20)
-        }) { show(logs = true) }
-        logsAbout = about
-        addView(row)
     }
 
     // ── How it is ───────────────────────────────────────────────────────────
 
+    private fun View.showIf(yes: Boolean) {
+        visibility = if (yes) View.VISIBLE else View.GONE
+    }
+
+    /** What the list says of a page; [news] is in the accent's colour. */
+    private fun tell(of: Page, what: String, news: Boolean = false) = about.getValue(of).run {
+        text = what
+        setTextColor(if (news) look.colors.accent else look.soft)
+    }
+
     private fun showWindows() {
         val s = session.state
         val w = session.windows
-        val (says, dot) = when (s) {
-            Session.State.Running -> (if (session.settingUp) R.string.setting_up else R.string.running) to R.color.accent_mint
-            Session.State.Starting -> R.string.starting to R.color.accent
-            Session.State.Closing -> R.string.closing to R.color.warn
-            is Session.State.Unpacking -> s.work.title to R.color.accent
-            is Session.State.Failed -> R.string.failed to R.color.bad
-            is Session.State.Choose -> s.ask.title to R.color.warn
-            Session.State.Off, Session.State.Limited -> (if (w.lacksPack()) R.string.ask_install else R.string.off) to R.color.text_soft
-        }
-        stateText.setText(says)
-        stateDot.background = look.shape(look.color(dot), 4)
+        val says = getString(
+            when (s) {
+                Session.State.Running -> if (session.settingUp) R.string.setting_up else R.string.running
+                Session.State.Starting -> R.string.starting
+                Session.State.Closing -> R.string.closing
+                is Session.State.Unpacking -> s.work.title
+                is Session.State.Failed -> R.string.failed
+                is Session.State.Choose -> s.ask.title
+                Session.State.Off, Session.State.Limited -> if (w.lacksPack()) R.string.image_installed_none else R.string.off
+            },
+        )
+        systemState.text = says
+        systemBusy.showIf(s == Session.State.Starting || s == Session.State.Closing || s is Session.State.Unpacking)
+        tell(Page.SYSTEM, says)
         val off = s == Session.State.Off || s == Session.State.Limited || s is Session.State.Failed || s is Session.State.Choose
-        power.visibility = if (s == Session.State.Running || off && !w.lacksPack()) View.VISIBLE else View.GONE
+        power.showIf(s == Session.State.Running || off && !w.lacksPack())
         if (off) {
-            look.dress(power, Look.Kind.MAIN).setText(R.string.start)
+            power.setText(R.string.turn_on)
             power.setOnClickListener {
-                // The card below says that there is a new image; who starts Windows here does not want it now.
+                // The page of the image says that there is a new one; who starts Windows here does not want it now.
                 if (w.hasImageUpdate()) session.skipImageUpdate() else session.start()
                 openWindows()
             }
         } else {
-            look.dress(power, Look.Kind.BAD).setText(R.string.turn_off)
+            power.setText(R.string.turn_off)
             power.setOnClickListener { askTurnOff() }
         }
+        graphics.showIf(w.gpuDriver())
         showImage(s)
-        gpuRow.visibility = if (w.gpuDriver()) View.VISIBLE else View.GONE
     }
 
     private fun showImage(s: Session.State) {
         val w = session.windows
         val there = w.packed || w.isImageInstalled()
         val tag = w.installedImageTag()
-        imageVersion.text = when {
+        val version = when {
             w.packed -> getString(R.string.image_installed_builtin)
             !there -> getString(R.string.image_installed_none)
             tag == null -> getString(R.string.image_installed_unknown)
             tag.startsWith(Windows.LOCAL_TAG_PREFIX) -> getString(R.string.image_installed_local)
             else -> getString(R.string.image_installed, tag)
         }
+        imageVersion.text = version
         val newer = w.hasImageUpdate(evenSkipped = true)
         val coming = s as? Session.State.Unpacking
-        when {
-            coming != null -> look.chip(imageChip, Look.Kind.TONAL, R.string.image_status_busy)
-            !there -> imageChip.visibility = View.GONE
-            newer -> look.chip(imageChip, Look.Kind.WARN, R.string.image_status_update)
-            else -> look.chip(imageChip, Look.Kind.GOOD, R.string.image_status_ok)
-        }
         val begun = w.downloaded()
-        imageHint.text = when {
-            coming != null -> listOfNotNull(getString(coming.work.title), coming.done?.let { "${(it * 100).toInt()}%" }, coming.pace).joinToString(" · ")
+        imageState.text = when {
+            coming != null -> getString(coming.work.title)
             w.packed -> getString(R.string.image_hint_packed)
             begun > 0 -> getString(R.string.image_hint_begun, w.imageTag, Formatter.formatShortFileSize(this, begun))
             !there -> getString(R.string.image_hint_none, w.imageTag)
             newer -> getString(R.string.image_hint_update, w.imageTag)
             else -> getString(R.string.image_hint_ok)
         }
-        imageBar.visibility = if (coming != null) View.VISIBLE else View.GONE
-        imageBar.isIndeterminate = coming?.done == null
-        imageBar.progress = ((coming?.done ?: 0f) * 1000).toInt()
+        imageBar.showIf(coming != null)
+        imageBar.done = coming?.done
+        val pace = listOfNotNull(coming?.done?.let { "${(it * 100).toInt()}%" }, coming?.amount, coming?.pace).joinToString(" · ")
+        imagePace.text = pace
+        imagePace.showIf(pace.isNotEmpty())
+        when {
+            coming != null -> tell(Page.IMAGE, listOfNotNull(getString(coming.work.title), coming.done?.let { "${(it * 100).toInt()}%" }).joinToString(" · "), news = true)
+            there && newer -> tell(Page.IMAGE, getString(R.string.image_status_update, w.imageTag), news = true)
+            there && !w.packed -> tell(Page.IMAGE, "$version · ${getString(R.string.image_status_ok)}")
+            else -> tell(Page.IMAGE, version)
+        }
 
         // With Windows' files in the app a newer app brings them.
         val may = !w.packed && w.unfit() == null
-        imageDownload.visibility = if (may && coming == null) View.VISIBLE else View.GONE
+        imageDownload.showIf(may && coming == null)
         imageDownload.setText(if (there) R.string.download_update else R.string.download_image)
-        imagePick.visibility = if (may) View.VISIBLE else View.GONE
-        look.enable(imageDownload, session.canChangeImage)
-        look.enable(imagePick, session.canChangeImage)
+        imageFile.showIf(may)
+        imageDownload.isEnabled = session.canChangeImage
+        imagePick.isEnabled = session.canChangeImage
         showDetails()
     }
 
     private fun showDetails() {
-        imageDetails.visibility = if (detailed) View.VISIBLE else View.GONE
+        imageMore.showIf(!detailed)
         imageDetails.removeAllViews()
         if (!detailed) return
         val w = session.windows
-        fun detail(what: Int, value: String, tap: (() -> Unit)? = null) = imageDetails.addView(look.row().apply {
-            setPadding(0, dp(5), 0, dp(5))
-            addView(look.text(13f, R.color.text_soft).apply { setText(what) })
-            addView(look.text(13f).apply {
-                text = value
-                gravity = Gravity.END
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-            if (tap != null) {
-                addView(look.icon(R.drawable.ic_copy, R.color.on_tonal), LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(6) })
-                setOnClickListener { tap() }
-            }
-        })
-        detail(R.string.image_target_label, "${w.imageTag} · ${w.imageAsset}")
-        w.installedImageSha256()?.let { sha -> detail(R.string.image_sha_label, "${sha.take(12)}…") { copied("SHA-256", sha) } }
+        fun detail(what: Int, value: String) = imageDetails.addView(look.text().apply {
+            text = line(what, value)
+            setTextIsSelectable(true)
+        }, look.full(8))
+        detail(R.string.image_target_label, "${w.imageTag} (${w.imageAsset})")
         val overlay = w.overlayInfo
         detail(
             R.string.image_overlay_label,
             if (overlay.fileCount > 0) getString(R.string.image_overlay_summary, overlay.fileCount, Formatter.formatShortFileSize(this, overlay.totalBytes)) else getString(R.string.image_overlay_none),
         )
+        w.installedImageSha256()?.let { detail(R.string.image_sha_label, it) }
     }
 
     private fun showUpdate(s: AppUpdater.State) {
@@ -439,25 +462,20 @@ class SettingsActivity : Activity() {
         var done: Float? = null
         var waits = false
         var go: Pair<Int, () -> Unit>? = null
-        var check: Int? = null
-        updateText.text = when (s) {
+        val check = R.string.update_action_check to updater::checkNow
+        updateState.text = when (s) {
             AppUpdater.State.Idle -> {
                 update = updater.pendingUpdate
-                if (update != null) {
-                    go = R.string.update_action_download to updater::checkNow
-                    getString(R.string.update_status_available, update.versionName, size(update.size))
-                } else {
-                    check = R.string.update_action_check
-                    checkedAt() ?: getString(R.string.update_status_never_checked)
-                }
+                go = if (update != null) R.string.update_action_download to updater::checkNow else check
+                if (update != null) getString(R.string.update_status_available, update.versionName, size(update.size)) else checkedAt() ?: getString(R.string.update_status_never_checked)
             }
             AppUpdater.State.Checking -> {
                 waits = true
                 getString(R.string.update_status_checking)
             }
             AppUpdater.State.UpToDate -> {
-                check = R.string.update_action_check
-                listOfNotNull(getString(R.string.update_status_up_to_date), checkedAt()).joinToString(" · ")
+                go = check
+                listOfNotNull(getString(R.string.update_status_up_to_date), checkedAt()).joinToString("\n")
             }
             is AppUpdater.State.Downloading -> {
                 update = s.update
@@ -476,24 +494,22 @@ class SettingsActivity : Activity() {
                 getString(R.string.update_status_installing)
             }
             is AppUpdater.State.Failed -> {
-                check = R.string.update_action_retry
+                go = R.string.update_action_retry to updater::checkNow
                 getString(R.string.update_status_failed, AppUpdater.describe(this, s.reason))
             }
         }
-        updateCheck.visibility = if (check != null) View.VISIBLE else View.GONE
-        check?.let(updateCheck::setText)
-        updateBar.visibility = if (waits) View.VISIBLE else View.GONE
-        updateBar.isIndeterminate = done == null
-        updateBar.progress = ((done ?: 0f) * 1000).toInt()
+        updateBar.showIf(waits)
+        updateBar.done = done
         val notes = update?.let(::notes).orEmpty()
         updateNotes.text = notes
-        updateNotes.visibility = if (notes.isEmpty()) View.GONE else View.VISIBLE
-        updateGo.visibility = if (go != null) View.VISIBLE else View.GONE
+        updateNotes.showIf(notes.isNotEmpty())
+        updateGo.showIf(go != null)
         go?.let { (what, tap) ->
             updateGo.setText(what)
             updateGo.setOnClickListener { tap() }
         }
-        updateMore.visibility = if (waits || notes.isNotEmpty() || go != null) View.VISIBLE else View.GONE
+        if (update != null) tell(Page.UPDATE, getString(R.string.update_row_available, update.versionName), news = true)
+        else tell(Page.UPDATE, getString(R.string.settings_version, updater.installedVersionName))
     }
 
     private fun notes(update: UpdateManifest): String {
@@ -512,17 +528,12 @@ class SettingsActivity : Activity() {
 
     // ── What the user is asked ──────────────────────────────────────────────
 
-    private fun ask(title: Int, text: String, yes: Int, act: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(text)
-            .setPositiveButton(yes) { _, _ -> act() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
     /** What it means to stop Windows now. */
     private fun warning() = getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.image_ask_running)
 
-    private fun askTurnOff() = ask(R.string.turn_off, getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.settings_turn_off_confirm), R.string.turn_off) { session.turnOff() }
+    private fun askTurnOff() = Ask(
+        this, getString(R.string.turn_off_title), getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.settings_turn_off_confirm), R.string.turn_off,
+    ) { session.turnOff() }.show()
 
     private fun askDownload() {
         val w = session.windows
@@ -533,7 +544,7 @@ class SettingsActivity : Activity() {
         val again = if (w.isImageInstalled() && !w.hasImageUpdate(evenSkipped = true)) getString(R.string.image_ask_again, w.imageTag) else null
         val stops = if (session.on) warning() else null
         val text = listOfNotNull(again, stops)
-        if (text.isEmpty()) go() else ask(R.string.download_update, text.joinToString("\n\n"), if (again != null) R.string.image_again else R.string.image_update, go)
+        if (text.isEmpty()) go() else Ask(this, getString(R.string.download_update), text.joinToString("\n\n"), if (again != null) R.string.image_again else R.string.image_update, act = go).show()
     }
 
     /** Android has no type for a pack, so every file can be chosen. */
@@ -549,7 +560,7 @@ class SettingsActivity : Activity() {
         super.onActivityResult(code, result, data)
         val pack = (if (code == PACK) data?.data else null) ?: return
         session.check(pack, wrong = { why ->
-            if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setTitle(R.string.pick).setMessage(why).setPositiveButton(android.R.string.ok, null).show()
+            if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
         }) { name -> if (!isFinishing && !isDestroyed) askTake(pack, name) }
     }
 
@@ -558,44 +569,64 @@ class SettingsActivity : Activity() {
             session.take(pack)
             openWindows()
         }
-        if (session.on) ask(R.string.pick, "$name\n\n${warning()}", R.string.image_import, go) else go()
+        if (session.on) Ask(this, getString(R.string.pick), "$name\n\n${warning()}", R.string.image_import, act = go).show() else go()
     }
 
     // ── Logs ────────────────────────────────────────────────────────────────
 
+    /** Tabs above and commands below, as Windows' Alarms & Clock has them. A finger that goes sideways changes the tab, too. */
     private fun logsPage() = look.column().apply {
-        val names = mapOf(LogSource.KERNEL to R.string.settings_logs_kernel, LogSource.UNPACK to R.string.settings_logs_unpack, LogSource.PREVIOUS to R.string.settings_logs_previous)
-        tabs = names.mapValues { (source, name) ->
-            look.text(14f, medium = true).apply {
-                setText(name)
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(9), dp(8), dp(9))
-                setOnClickListener {
-                    logSource = source
-                    showTabs()
-                    showLog(end = true)
-                }
+        setBackgroundColor(look.back)
+        isClickable = true
+        addView(header(Page.LOGS))
+        tabs = LogSource.entries.associateWith { source ->
+            look.column().apply {
+                background = look.pressed()
+                contentDescription = getString(source.title)
+                addView(look.text().apply {
+                    setText(source.title)
+                    gravity = Gravity.CENTER
+                }, LinearLayout.LayoutParams(MATCH_PARENT, epx(40)))
+                addView(View(context), LinearLayout.LayoutParams(MATCH_PARENT, epx(4)))
+                setOnClickListener { showLogOf(source) }
             }
         }
         addView(look.row().apply {
-            background = look.shape(look.color(R.color.tonal), 22)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            tabs.values.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
-        }, full(6).apply {
-            marginStart = dp(16)
-            marginEnd = dp(16)
-        })
-        logText = look.text(10.5f).apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(look.band)
+            tabs.values.forEach { addView(it, LinearLayout.LayoutParams(epx(96), WRAP_CONTENT)) }
+        }, look.full(0))
+        logText = look.text(10f).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(epx(12), epx(12), epx(12), epx(12))
         }
-        logScroll = ScrollView(context).apply {
-            background = look.shape(look.color(R.color.card), Look.CARD)
-            clipToOutline = true
-            addView(logText)
+        logScroll = look.scroll(logText)
+        addView(Sideways(context) { step ->
+            val there = LogSource.entries.filter { tabs.getValue(it).visibility == View.VISIBLE }
+            there.getOrNull(there.indexOf(logSource) + step)?.let(::showLogOf)
+        }.apply { addView(logScroll) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(commands())
+    }
+
+    /** Windows' bar of commands: signs, and their names once the three dots are tapped. */
+    private fun commands() = look.row().apply {
+        setBackgroundColor(look.band)
+        gravity = Gravity.END or Gravity.TOP
+        val name = look.text(12f).apply {
+            setText(R.string.copy)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        addView(logScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(dp(16), dp(12), dp(16), dp(12)) })
+        addView(look.column().apply {
+            contentDescription = getString(R.string.copy)
+            background = look.pressed()
+            addView(look.icon(R.drawable.ic_copy, look.fore).apply { setPadding(0, epx(14), 0, epx(14)) }, LinearLayout.LayoutParams(MATCH_PARENT, epx(48)))
+            addView(name, LinearLayout.LayoutParams(MATCH_PARENT, epx(20)))
+            setOnClickListener { copyLog() }
+        }, LinearLayout.LayoutParams(epx(68), WRAP_CONTENT))
+        addView(look.iconButton(R.drawable.ic_more, R.string.more) { name.showIf(name.visibility != View.VISIBLE) }, LinearLayout.LayoutParams(epx(48), epx(48)))
     }
 
     private fun logFile(source: LogSource): File = when (source) {
@@ -605,26 +636,28 @@ class SettingsActivity : Activity() {
     }
 
     private fun showLogSizes() {
-        val sizes = listOf(LogSource.KERNEL to R.string.settings_logs_kernel, LogSource.UNPACK to R.string.settings_logs_unpack)
-            .filter { logFile(it.first).length() > 0 }
-            .map { (source, name) -> "${getString(name)} ${Formatter.formatShortFileSize(this, logFile(source).length())}" }
-        logsAbout.text = sizes.joinToString(" · ").ifEmpty { getString(R.string.settings_logs_empty) }
+        val sizes = listOf(LogSource.KERNEL, LogSource.UNPACK).filter { logFile(it).length() > 0 }
+            .map { "${getString(it.title)} ${Formatter.formatShortFileSize(this, logFile(it).length())}" }
+        tell(Page.LOGS, sizes.joinToString(" · ").ifEmpty { getString(R.string.settings_logs_empty) })
     }
 
     /** The log of what is happening, or has happened last. */
     private fun chooseLog() {
         val unpacks = session.state is Session.State.Unpacking || logFile(LogSource.KERNEL).length() == 0L
-        logSource = if (unpacks && logFile(LogSource.UNPACK).length() > 0) LogSource.UNPACK else LogSource.KERNEL
-        tabs.getValue(LogSource.PREVIOUS).visibility = if (logFile(LogSource.PREVIOUS).length() > 0) View.VISIBLE else View.GONE
-        showTabs()
-        showLog(end = true)
+        tabs.getValue(LogSource.PREVIOUS).showIf(logFile(LogSource.PREVIOUS).length() > 0)
+        showLogOf(if (unpacks && logFile(LogSource.UNPACK).length() > 0) LogSource.UNPACK else LogSource.KERNEL)
     }
 
-    private fun showTabs() = tabs.forEach { (source, tab) ->
-        val on = source == logSource
-        tab.isSelected = on
-        tab.setTextColor(look.color(if (on) R.color.on_tonal else R.color.text_soft))
-        tab.background = if (on) look.shape(look.color(R.color.card), 18) else look.ripple(null, 18)
+    private fun showLogOf(which: LogSource) {
+        logSource = which
+        tabs.forEach { (source, tab) ->
+            val on = source == which
+            tab.isSelected = on
+            tab as LinearLayout
+            (tab.getChildAt(0) as TextView).setTextColor(if (on) look.colors.accent else look.soft)
+            tab.getChildAt(1).setBackgroundColor(if (on) look.colors.accent else 0)
+        }
+        showLog(end = true)
     }
 
     /** Who reads at its end sees what comes; who has moved up, or marked something, is left where they are. */
@@ -632,17 +665,37 @@ class SettingsActivity : Activity() {
         if (!end && logText.hasSelection()) return
         val text = Windows.tail(logFile(logSource), 32_000).ifEmpty { getString(R.string.settings_logs_empty) }
         if (!end && text == logText.text.toString()) return
-        val follow = end || logScroll.scrollY + logScroll.height >= logText.height - dp(24)
+        val follow = end || logScroll.scrollY + logScroll.height >= logText.height - epx(24)
         logText.text = text
         if (follow) logScroll.post { logScroll.scrollTo(0, logText.height) }
     }
 
-    private fun copyLog() = copied(getString(R.string.log), Windows.tail(logFile(logSource), 200_000))
-
     /** From Android 13 on Android says itself that something was copied. */
-    private fun copied(what: String, text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, text))
+    private fun copyLog() {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.log), Windows.tail(logFile(logSource), 200_000)))
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Takes a finger that goes sideways away from what is in it: 1, to what is on the right, or -1. */
+    @SuppressLint("ViewConstructor")
+    private class Sideways(context: Context, private val go: (Int) -> Unit) : FrameLayout(context) {
+        private val far = ViewConfiguration.get(context).scaledTouchSlop * 3
+        private var x = 0f
+        private var y = 0f
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                x = e.x
+                y = e.y
+            }
+            return e.actionMasked == MotionEvent.ACTION_MOVE && abs(e.x - x) > far && abs(e.x - x) > 2 * abs(e.y - y)
+        }
+
+        @SuppressLint("ClickableViewAccessibility") // the tabs can be tapped
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP) go(if (e.x < x) 1 else -1)
+            return true
+        }
     }
 
     companion object {

@@ -1,5 +1,5 @@
-<!-- A sheet with lines on it. -->
+<!-- Lines with a mark before each. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FF000000" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M7,3.8h6.5L18.2,8.5V18.2a2,2 0 0,1 -2,2H7.8a2,2 0 0,1 -2,-2V5.8a2,2 0 0,1 1.2,-2zM9.2,12.2h5.6M9.2,15.8h3.6" />
+    android:width="32dp" android:height="32dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:strokeColor="#FF000000" android:strokeWidth="2" android:pathData="M4,5H9V10H4zM4,13.5H9V18.5H4zM4,22H9V27H4zM13,7.5H29M13,16H29M13,24.5H29" />
 </vector>

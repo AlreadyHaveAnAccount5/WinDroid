@@ -188,7 +188,10 @@ For files with 0x200, PocketNT keeps another copy aligned to pages (`<root>.imag
 | `Windows.kt` | The unpacker and the kernel process, logs, cleaning up leftover processes |
 | `Link.kt` | PocketNT's session protocol (abstract socket, memfd frames, lines of text) |
 | `Screen.kt` | SurfaceView; hands the changed part of a frame to `crates/w10m-screen` to draw; touch |
-| `MainActivity.kt` | Progress, errors and retry, log overlay, back key (sends `VK_BROWSER_BACK`) |
+| `MainActivity.kt` | Windows' screen, the pages around it, back key (sends `VK_BROWSER_BACK`) |
+| `Panel.kt`, `Guide.kt` | The pages in place of Windows: progress, off, errors and retry; Android's limit on processes |
+| `SettingsActivity.kt`, `Ask.kt` | The app's settings with the logs; its dialogs |
+| `Look.kt` | How all of these look: sizes, colours, fonts and controls of Windows 10 Mobile (section 5.1) |
 | `SessionService.kt` | Foreground service; the notification says that it is unpacking, restoring or updating, or that Windows is setting itself up (there is no "Turn off" button then) |
 
 There are no third-party Java dependencies. The kernel's file names are still `libpocketnt.so`, `libpntgpu.so`, `libpntsound.so`,
@@ -256,6 +259,30 @@ for development.
 | Failures peculiar to the sandbox | Only one seen: listening on port 135 was refused; no consequence was seen |
 | dwm | In the first test it exited with 0x88980003, the same as under adb shell. With the repaired kernel, HWRPanel.dll put back and the screen fixed at 1440×2560, it loaded 131 modules and win32kbase.sys and stopped at "no display" |
 
+
+### 5.1 The app's own pages look like Windows
+
+Sizes and colours were read off screenshots of Windows' own Settings and dialogs in the virtual machine, in both themes (1 epx = 3
+pixels at 1080 pixels of width) [measured]:
+
+| Part | Value |
+|---|---|
+| Title bar | 48 epx, #171717 / #F2F2F2 (dark / light), icon 24, title 15 semibold |
+| List row | 64 epx, icon 32 in the accent colour, title 15, line below it 13 at 60 %; pressed: 20 % of the text colour |
+| Button | 32 epx, 20 % of the text colour, no outline; pressed: 40 % and a little smaller |
+| Switch | 44 × 20 epx, outline 2, knob 10; on: accent colour with a white knob; "On" or "Off" to the right, the name above |
+| Dialog | As wide as the screen, in the middle, #393939 / #E6E6E6, outline of 1 epx in the accent colour, two buttons of the same width |
+| Bar at the bottom | 48 epx, #000000 / #CCCCCC |
+
+- **Colours.** Windows keeps them in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Theme`: `CurrentTheme` (0 light, 1
+  dark), `CurrentAccent`, and the colour in `Themes\<theme>\Accents\<n>\Color`. The kernel reads them at the start and whenever a
+  value there is set (`nt/colors.cpp`), and the session host tells the app with a line `t <light> <accent>`. The app keeps the last
+  answer, because most of its pages are seen while Windows is off. Until the first answer they are dark and blue, the image's own
+  default. A change in Windows' Settings arrives in the app at once [measured].
+- **Fonts.** Segoe UI and Microsoft YaHei belong to Microsoft and are not in the APK. The app reads them from the installed drive
+  (`Windows\Fonts`); as long as there is none, it uses Android's.
+- **The icons** are drawings of our own.
+- There is no search button beside Back and Start: the key for it, `VK_BROWSER_SEARCH`, does nothing here (`08-input.md`).
 
 ## 6. What is not confirmed yet
 

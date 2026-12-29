@@ -3,6 +3,7 @@
 #include "registry_index.hpp"
 
 #include "nt/camera.hpp"
+#include "nt/colors.hpp"
 #include "nt/keywatch.hpp"
 #include "nt/nsi.hpp"
 #include "roots.hpp"
@@ -1957,6 +1958,7 @@ void registry_init(const std::string& root) {
     sh.lock.unlock();
     if (first) camera_registry();  // what is as it has to be stays as it is
     if (first) count_triggers(u"SensorService");
+    if (first) colors_tell();
     g_set_up = cfg + "POCKETNT.SETUP";
     if (first && g_seen && access(g_set_up.c_str(), F_OK) != 0)
         PN_INFO("[registry] this drive was started before, but its first start did not finish: a phone may lack its apps");

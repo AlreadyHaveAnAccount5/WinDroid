@@ -1,122 +1,179 @@
 package run.w10m.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.SweepGradient
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
-import android.text.TextUtils
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
+import android.graphics.fonts.FontStyle
+import android.os.SystemClock
+import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsetsController
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
+import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.Button
+import android.widget.CompoundButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.Switch
+import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
-/** The look of the app's own pages, the same on every phone. The colours are in res/values/colors.xml, those by night in values-night. */
-class Look(private val context: Context) {
-    enum class Kind(val back: Int, val front: Int) {
-        MAIN(R.color.accent, R.color.on_accent),
-        TONAL(R.color.tonal, R.color.on_tonal),
-        BAD(R.color.bad_soft, R.color.bad),
-        GOOD(R.color.good_soft, R.color.good),
-        WARN(R.color.warn_soft, R.color.warn),
-        PLAIN(android.R.color.transparent, R.color.on_tonal),
+/**
+ * Light or dark, and the accent: as the user has them in Windows, which says so whenever it runs (kernel/src/nt/colors.cpp).
+ * Before it has run for the first time they are those that its image begins with.
+ */
+data class Colors(val light: Boolean, val accent: Int) {
+    companion object {
+        private val FIRST = Colors(false, 0xFF3E65FF.toInt())
+
+        private fun prefs(context: Context) = context.getSharedPreferences("colors", Context.MODE_PRIVATE)
+
+        fun of(context: Context): Colors = prefs(context).run { Colors(getBoolean("light", FIRST.light), getInt("accent", FIRST.accent)) }
+
+        fun keep(context: Context, c: Colors) = prefs(context).edit().putBoolean("light", c.light).putInt("accent", c.accent).apply()
+    }
+}
+
+/**
+ * The look of the app's own pages: that of Windows 10 Mobile's settings, so that one is not somewhere else when Windows is not
+ * on the screen. The sizes, colours and movements were measured in Windows' own Settings and Alarms & Clock.
+ */
+class Look(private val context: Context, val colors: Colors = Colors.of(context)) {
+    /** Text and signs, and what a page is made of. */
+    val fore = if (colors.light) Color.BLACK else Color.WHITE
+    val back = if (colors.light) Color.WHITE else Color.BLACK
+    val soft = part(0.6f)
+
+    /** Behind the title of a page and behind a list of pages; behind tabs and commands; and behind Windows' three buttons. */
+    val chrome = if (colors.light) 0xFFF2F2F2.toInt() else 0xFF171717.toInt()
+    val band = if (colors.light) 0xFFE6E6E6.toInt() else 0xFF1F1F1F.toInt()
+    val foot = if (colors.light) 0xFFCCCCCC.toInt() else Color.BLACK
+    val dialog = if (colors.light) 0xFFE6E6E6.toInt() else 0xFF393939.toInt()
+
+    /** [fore], with so much of what is behind it to be seen. */
+    fun part(of: Float) = fore and 0xFFFFFF or ((of * 255).roundToInt() shl 24)
+
+    /**
+     * Windows' unit, of which its screen is 360 wide and 640 high. Windows is shown as large as it fits, and so everything here
+     * is as large as it is there. Android's own unit is another one on most phones.
+     */
+    private val unit = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.run {
+        minOf(minOf(width(), height()) / 360f, maxOf(width(), height()) / 640f)
     }
 
-    fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
+    fun epx(n: Float) = n * unit
+    fun epx(n: Int) = (n * unit).roundToInt()
 
-    fun color(id: Int) = context.getColor(id)
-
-    fun shape(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
+    /** Windows' own fonts, read from its drive. As long as there is none, Android's. */
+    enum class Face(val file: String, val weight: Int, val android: String) {
+        LIGHT("segoeuil.ttf", 300, "sans-serif-light"),
+        REGULAR("segoeui.ttf", 400, "sans-serif"),
+        SEMIBOLD("seguisb.ttf", 600, "sans-serif-medium"),
     }
 
-    /** From one colour to another, from above to below or, with [across], also from left to right. */
-    fun gradient(from: Int, to: Int, radius: Int = 0, across: Boolean = false) = GradientDrawable(
-        if (across) GradientDrawable.Orientation.TL_BR else GradientDrawable.Orientation.TOP_BOTTOM,
-        intArrayOf(color(from), color(to)),
-    ).apply { cornerRadius = dp(radius).toFloat() }
+    private var borrowed = false
 
-    fun page() = gradient(R.color.page_top, R.color.page_bottom)
+    private fun face(f: Face): Typeface = faces[f] ?: load(context, f)?.also { faces[f] = it } ?: Typeface.create(f.android, Typeface.NORMAL).also { borrowed = true }
 
-    /** What a finger leaves on something that can be tapped. */
-    fun ripple(under: Drawable?, radius: Int) =
-        RippleDrawable(ColorStateList.valueOf(color(R.color.text_soft) and 0xFFFFFF or 0x2E000000), under, shape(Color.WHITE, radius))
+    /** Whether the pages made with this would look otherwise now: there are other colours, or Windows' fonts have come. */
+    fun old() = Colors.of(context) != colors || borrowed && File(context.filesDir, "$FONTS/${Face.REGULAR.file}").isFile
 
-    fun text(size: Float, color: Int = R.color.text, medium: Boolean = false) = TextView(context).apply {
-        textSize = size
-        setTextColor(color(color))
-        if (medium) typeface = MEDIUM
+    fun text(size: Float = 15f, color: Int = fore, face: Face = Face.REGULAR) = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, epx(size) * resources.configuration.fontScale)
+        setTextColor(color)
+        typeface = face(face)
+        includeFontPadding = false
+        setLineSpacing(0f, 1.05f)
+        highlightColor = colors.accent and 0xFFFFFF or 0x66000000
+    }
+
+    /** What stands over a part of a page. */
+    fun heading(what: CharSequence = "") = text(20f).apply {
+        text = what
+        isAccessibilityHeading = true
     }
 
     fun icon(what: Int, color: Int) = ImageView(context).apply {
         setImageResource(what)
-        imageTintList = ColorStateList.valueOf(color(color))
+        imageTintList = ColorStateList.valueOf(color)
     }
 
-    /** A picture that can be tapped, 44 dp large. [says]: for those who hear the screen. */
-    fun iconButton(what: Int, says: Int, tap: () -> Unit) = icon(what, R.color.text).apply {
+    /** What a finger leaves on a row or a sign as long as it is there. */
+    fun pressed(under: Drawable? = null, over: Int = part(0.2f)) = StateListDrawable().apply {
+        setExitFadeDuration(120)
+        addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(over))
+        addState(intArrayOf(), under ?: ColorDrawable(Color.TRANSPARENT))
+    }
+
+    /** A sign that can be tapped, in a place that is 48 high. [says]: for those who hear the screen. */
+    fun iconButton(what: Int, says: Int, color: Int = fore, tap: () -> Unit) = icon(what, color).apply {
         contentDescription = context.getString(says)
-        setPadding(dp(10), dp(10), dp(10), dp(10))
-        background = ripple(null, 22)
+        setPadding(0, epx(14), 0, epx(14))
+        background = pressed()
         setOnClickListener { tap() }
-        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
     }
 
-    /** [small]: beside a text, rather than on a line of its own. */
-    fun button(kind: Kind, small: Boolean = false): Button = Button(context, null, 0, 0).apply {
+    fun button(what: Int = 0, tap: () -> Unit = {}): Button = Button(context, null, 0, 0).apply {
+        if (what != 0) setText(what)
         isFocusable = true
         isAllCaps = false
         gravity = Gravity.CENTER
-        typeface = MEDIUM
-        textSize = if (small) 14f else 15.5f
-        maxLines = 2
-        ellipsize = TextUtils.TruncateAt.END
-        minHeight = dp(if (small) 36 else 50)
-        if (small) setPadding(dp(16), dp(6), dp(16), dp(6)) else setPadding(dp(20), dp(10), dp(20), dp(10))
-        dress(this, kind)
+        typeface = face(Face.REGULAR)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, epx(15f) * resources.configuration.fontScale)
+        includeFontPadding = false
+        setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(part(0.4f), fore)))
+        minHeight = epx(32)
+        setPadding(epx(14), epx(5), epx(14), epx(6))
+        background = pressed(ColorDrawable(part(0.2f)), part(0.4f))
+        setOnClickListener { tap() }
+        sink(this)
     }
 
-    fun dress(button: Button, kind: Kind) = button.apply {
-        setTextColor(color(kind.front))
-        background = ripple(shape(color(kind.back), 25), 25)
+    /** Words in the accent's colour that lead somewhere. */
+    fun link(what: Int, tap: () -> Unit) = text(color = colors.accent).apply {
+        setText(what)
+        isFocusable = true
+        setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()), intArrayOf(soft, colors.accent)))
+        setPadding(0, epx(6), 0, epx(6))
+        setOnClickListener { tap() }
     }
 
-    /** One that cannot be tapped now looks so. */
-    fun enable(button: View, yes: Boolean) {
-        button.isEnabled = yes
-        button.alpha = if (yes) 1f else 0.45f
-    }
-
-    /** A word or two about how something is. */
-    fun chip() = text(12f, medium = true).apply { setPadding(dp(10), dp(4), dp(10), dp(4)) }
-
-    fun chip(chip: TextView, kind: Kind, says: Int) = chip.apply {
-        setText(says)
-        setTextColor(color(kind.front))
-        background = shape(color(kind.back), 12)
-        visibility = View.VISIBLE
+    /** It gives way a little under the finger, as Windows' buttons do. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun sink(view: View) = view.setOnTouchListener { v, e ->
+        val to = when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> 0.975f
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1f
+            else -> return@setOnTouchListener false
+        }
+        v.animate().scaleX(to).scaleY(to).setDuration(90)
+        false
     }
 
     fun column() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -126,187 +183,321 @@ class Look(private val context: Context) {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    fun card() = column().apply {
-        background = shape(color(R.color.card), CARD)
-        clipToOutline = true
-    }
-
-    /** A thin line of progress. */
-    fun bar() = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 1000
-        progressTintList = ColorStateList.valueOf(color(R.color.accent))
-        indeterminateTintList = progressTintList
-        progressBackgroundTintList = ColorStateList.valueOf(color(R.color.track))
-    }
-
-    fun switch() = Switch(context).apply {
-        fun states(on: Drawable, off: Drawable) = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_checked), on)
-            addState(intArrayOf(), off)
-        }
-        fun track(color: Int) = shape(color(color), 14).apply { setSize(dp(48), dp(28)) }
-        showText = false
-        switchMinWidth = dp(48)
-        trackTintList = null
-        thumbTintList = null
-        trackDrawable = states(track(R.color.accent), track(R.color.track))
-        // The edge that cannot be seen keeps it 4 dp inside of the track. An inset would be taken for padding, which the switch adds.
-        thumbDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.WHITE)
-            setStroke(dp(8), Color.TRANSPARENT)
-            setSize(dp(28), dp(28))
-        }
-        background = null
-    }
-
-    /** A row with a switch at its end. All of it can be tapped, and it is one thing for those who hear the screen. */
-    fun switchRow(icon: Int, title: Int, about: Int, on: Boolean, turned: (Boolean) -> Unit): Pair<LinearLayout, Switch> {
-        val switch = switch().apply {
-            isChecked = on
-            isClickable = false
-            isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            setOnCheckedChangeListener { _, yes -> turned(yes) }
-        }
-        val (row, _) = entry(icon, title, context.getString(about), switch) { switch.toggle() }
-        row.accessibilityDelegate = object : View.AccessibilityDelegate() {
-            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
-                super.onInitializeAccessibilityNodeInfo(host, info)
-                info.className = Switch::class.java.name
-                info.isCheckable = true
-                @Suppress("DEPRECATION")
-                info.isChecked = switch.isChecked
+    /** Two buttons of one width beside each other, or below each other if their words are too long for that. */
+    fun pair(first: Button, second: Button) = object : LinearLayout(context) {
+        override fun onMeasure(w: Int, h: Int) {
+            val shown = listOf(first, second).filter { it.visibility != GONE }
+            val half = (MeasureSpec.getSize(w) - epx(4)) / 2
+            val beside = shown.all { it.paint.measureText(it.text.toString()) + epx(16) <= half }
+            orientation = if (beside) HORIZONTAL else VERTICAL
+            shown.forEachIndexed { i, b ->
+                b.setPadding(epx(8), b.paddingTop, epx(8), b.paddingBottom)
+                (b.layoutParams as LayoutParams).apply {
+                    // One alone has its half, at the right, where one goes on.
+                    width = if (beside) half else LayoutParams.MATCH_PARENT
+                    leftMargin = if (!beside) 0 else if (i > 0) epx(4) else if (shown.size == 1) half + epx(4) else 0
+                    topMargin = if (beside || i == 0) 0 else epx(8)
+                }
             }
+            super.onMeasure(w, h)
         }
-        return row to switch
+    }.apply {
+        addView(first, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(second, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    /** A row of a card: a picture, what it is, something about it, and [end]. Gives the row and the view of [about]. */
-    fun entry(icon: Int, title: Int, about: String, end: View?, tap: (() -> Unit)?): Pair<LinearLayout, TextView> {
-        val more = text(13f, R.color.text_soft).apply { text = about }
+    fun full(above: Int) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = epx(above) }
+
+    /** As wide as it has to be. */
+    fun own(above: Int) = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = epx(above) }
+
+    /** A page that can be moved up and down, with the thin line at its edge that says where one is. */
+    fun scroll(what: View) = ScrollView(context).apply {
+        isFillViewport = true
+        scrollBarSize = epx(2)
+        verticalScrollbarThumbDrawable = GradientDrawable().apply { setColor(part(0.5f)) }
+        addView(what)
+    }
+
+    /** An entry of the list of pages: a picture, what it is, and something about it. Gives the row and the view of the last. */
+    fun entry(icon: Int, title: Int, tap: () -> Unit): Pair<View, TextView> {
+        val about = text(13f, soft)
         val row = row().apply {
-            minimumHeight = dp(64)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            addView(icon(icon, R.color.on_tonal).apply {
-                background = shape(color(R.color.tonal), 12)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            minimumHeight = epx(64)
+            setPadding(epx(12), epx(8), epx(12), epx(8))
+            background = pressed()
+            addView(icon(icon, colors.accent), LinearLayout.LayoutParams(epx(32), epx(32)))
             addView(column().apply {
-                addView(text(15.5f, medium = true).apply { setText(title) })
-                addView(more, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(14) })
-            if (end != null) addView(end, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(12) })
-            if (tap != null) {
-                background = ripple(null, 0)
-                setOnClickListener { tap() }
-            }
+                addView(text().apply { setText(title) })
+                addView(about, full(3))
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = epx(11) })
+            setOnClickListener { tap() }
         }
-        return row to more
+        return row to about
+    }
+
+    /** One page goes and another comes in its place: Windows has the old one fade away and the new one grow into its place. */
+    fun turn(from: View, to: View, deeper: Boolean) {
+        to.animate().cancel()
+        from.animate().cancel()
+        from.visibility = View.VISIBLE
+        from.animate().alpha(0f).scaleX(if (deeper) 1.04f else 0.96f).scaleY(if (deeper) 1.04f else 0.96f).setStartDelay(0).setDuration(100)
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    from.visibility = View.GONE
+                }
+            })
+        to.visibility = View.VISIBLE
+        to.alpha = 0f
+        to.scaleX = if (deeper) 0.94f else 1.06f
+        to.scaleY = to.scaleX
+        to.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(60).setDuration(330).setInterpolator(COMES).setListener(null)
     }
 
     companion object {
-        /** The corners of a card, in dp. */
-        const val CARD = 22
-        val MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        private val COMES = PathInterpolator(0.1f, 0.9f, 0.2f, 1f)
+        private val faces = HashMap<Face, Typeface>()
 
-        fun night(c: Configuration) = c.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        /**
+         * The font is copied into memory: the file belongs to Windows' drive, and an update of the image may put another one in
+         * its place while it is in use. Chinese comes from Windows, too; it is large, so only who reads Chinese has it.
+         */
+        private fun load(context: Context, face: Face): Typeface? {
+            val fonts = File(context.filesDir, FONTS)
+            fun family(name: String, number: Int = 0): FontFamily {
+                val bytes = File(fonts, name).inputStream().channel.use { c ->
+                    ByteBuffer.allocateDirect(c.size().toInt()).also { while (it.hasRemaining() && c.read(it) >= 0) Unit }
+                }
+                bytes.flip()
+                return FontFamily.Builder(Font.Builder(bytes).setTtcIndex(number).setWeight(if (number == 0) face.weight else 400).build()).build()
+            }
+            if (!File(fonts, face.file).isFile) return null
+            return try {
+                val all = Typeface.CustomFallbackBuilder(family(face.file))
+                if (context.resources.configuration.locales[0].language == "zh" && File(fonts, CHINESE).isFile) all.addCustomFallback(chinese ?: family(CHINESE, 1).also { chinese = it })
+                all.setStyle(FontStyle(face.weight, FontStyle.FONT_SLANT_UPRIGHT)).setSystemFallback(face.android).build()
+            } catch (e: Exception) { // half of it, as the drive is just being made
+                Log.i(Session.TAG, "font ${face.file}", e)
+                null
+            }
+        }
 
-        /** The page goes on under Android's bars, on every version alike: dark signs over a light page, and the other way round. */
+        private const val FONTS = "windows/c/Windows/Fonts"
+        private const val CHINESE = "msyh.ttc"
+        private var chinese: FontFamily? = null
+
+        /** The page goes on under Android's bars, on every version alike. */
         fun bars(activity: Activity) {
             activity.window.setDecorFitsSystemWindows(false)
             // Nothing that can be read is under the bar at the bottom: no veil there.
             activity.window.isNavigationBarContrastEnforced = false
-            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            activity.window.insetsController?.setSystemBarsAppearance(if (night(activity.resources.configuration)) 0 else light, light)
+        }
+
+        /** Dark signs in Android's bars over a [light] page, and the other way round. */
+        fun dress(activity: Activity, light: Boolean) = dress(activity.window.insetsController, light)
+
+        fun dress(bars: WindowInsetsController?, light: Boolean) {
+            val both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            bars?.setSystemBarsAppearance(if (light) both else 0, both)
         }
     }
 }
 
-/** How far something is, as a ring that fills. [done] null: nobody can say, and a part of it goes round. */
+/** Windows' switch, with "On" or "Off" beside it. It can be tapped, or its knob pulled over. */
 @SuppressLint("ViewConstructor")
-class Ring(context: Context, private val look: Look) : View(context) {
-    enum class Shows { NOTHING, PROGRESS }
+class Toggle(context: Context, private val look: Look, title: Int, on: Boolean, turned: (Boolean) -> Unit) : CompoundButton(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var began = 0f
+    private var pulled = false
 
-    private val wide = look.dp(10).toFloat()
-    private val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = look.color(R.color.card) }
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = wide
-        color = look.color(R.color.track)
-    }
-    private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = wide
-        strokeCap = Paint.Cap.ROUND
-    }
-    private var shader: SweepGradient? = null
-    private val turn = Matrix()
+    /** Where the knob is: 0 at the left, 1 at the right. */
+    private var knob = if (on) 1f else 0f
+    private var moves: ValueAnimator? = null
 
-    private var shows = Shows.NOTHING
-    private var done: Float? = null
-    /** What is drawn of [done]: it follows, as the numbers come in steps. */
-    private var drawn = 0f
-    private var follow: ValueAnimator? = null
-    private val round = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 1400
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        addUpdateListener { invalidate() }
+    init {
+        val like = look.text()
+        typeface = like.typeface
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, like.textSize)
+        setTextColor(look.fore)
+        includeFontPadding = false
+        buttonDrawable = null
+        background = null
+        isClickable = true
+        isFocusable = true
+        gravity = Gravity.CENTER_VERTICAL
+        minHeight = look.epx(32)
+        setPadding(look.epx(WIDE + 12), 0, look.epx(12), 0)
+        contentDescription = context.getString(title)
+        isChecked = on
+        setOnCheckedChangeListener { _, yes -> turned(yes) }
     }
 
-    fun show(shows: Shows, done: Float? = null) {
-        val from = if (this.shows == shows && this.done != null) drawn else 0f
-        if (this.shows == shows && this.done == done) return
-        this.shows = shows
-        this.done = done
-        follow?.cancel()
-        if (done != null) follow = ValueAnimator.ofFloat(from, done).apply {
-            duration = 350
-            interpolator = DecelerateInterpolator()
+    override fun getAccessibilityClassName(): CharSequence = android.widget.Switch::class.java.name
+
+    override fun setChecked(yes: Boolean) {
+        super.setChecked(yes)
+        setText(if (yes) R.string.switch_on else R.string.switch_off)
+        moves?.cancel()
+        if (!isAttachedToWindow) return // the class above calls this before there is anything of this one
+        moves = ValueAnimator.ofFloat(knob, if (yes) 1f else 0f).apply {
+            duration = 130
             addUpdateListener {
-                drawn = it.animatedValue as Float
+                knob = it.animatedValue as Float
                 invalidate()
             }
             start()
         }
-        spin()
-        invalidate()
     }
 
-    private fun spin() {
-        val yes = shows == Shows.PROGRESS && done == null && isShown && isAttachedToWindow
-        if (yes && !round.isStarted) round.start() else if (!yes && round.isStarted) round.cancel()
-    }
-
-    override fun onVisibilityAggregated(visible: Boolean) {
-        super.onVisibilityAggregated(visible)
-        spin()
-    }
-
-    override fun onDetachedFromWindow() {
-        round.cancel()
-        follow?.cancel()
-        super.onDetachedFromWindow()
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
-        val (from, to) = look.color(R.color.accent) to look.color(R.color.accent_mint)
-        shader = SweepGradient(w / 2f, h / 2f, intArrayOf(from, to, from), null)
-        arc.shader = shader
+    @SuppressLint("ClickableViewAccessibility") // a tap goes to performClick() as ever
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val way = look.epx(WIDE - 20f)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                began = e.x
+                pulled = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!pulled && abs(e.x - began) > slop) {
+                    pulled = true
+                    parent.requestDisallowInterceptTouchEvent(true)
+                }
+                if (pulled) {
+                    knob = ((if (isChecked) 1f else 0f) + (e.x - began) / way).coerceIn(0f, 1f)
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pulled) {
+                isPressed = false
+                cancelPendingInputEvents()
+                isChecked = if (e.actionMasked == MotionEvent.ACTION_UP) knob > 0.5f else isChecked
+                val end = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                super.onTouchEvent(end)
+                end.recycle()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
     }
 
     override fun onDraw(canvas: Canvas) {
-        val (x, y) = width / 2f to height / 2f
-        val r = minOf(x, y) - wide / 2
-        canvas.drawCircle(x, y, r, disc)
-        canvas.drawCircle(x, y, r, track)
-        if (shows != Shows.PROGRESS) return
-        val spins = done == null
-        val start = -90f + if (spins) round.animatedValue as Float else 0f
-        turn.setRotate(start, x, y)
-        shader?.setLocalMatrix(turn)
-        val sweep = if (spins) 90f else 360f * drawn
-        if (sweep > 0.5f) canvas.drawArc(x - r, y - r, x + r, y + r, start, sweep, false, arc)
+        super.onDraw(canvas)
+        val high = look.epx(20f)
+        val wide = look.epx(WIDE.toFloat())
+        val line = look.epx(2f)
+        val top = (height - high) / 2
+        paint.style = Paint.Style.FILL
+        if (isChecked) {
+            paint.color = if (isPressed) look.part(0.4f) else look.colors.accent
+            canvas.drawRoundRect(0f, top, wide, top + high, high / 2, high / 2, paint)
+        } else {
+            if (isPressed) {
+                paint.color = look.part(0.4f)
+                canvas.drawRoundRect(0f, top, wide, top + high, high / 2, high / 2, paint)
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = line
+            paint.color = look.part(0.8f)
+            canvas.drawRoundRect(line / 2, top + line / 2, wide - line / 2, top + high - line / 2, high / 2, high / 2, paint)
+            paint.style = Paint.Style.FILL
+        }
+        paint.color = if (isChecked) Color.WHITE else look.part(0.8f)
+        canvas.drawCircle(high / 2 + knob * (wide - high), height / 2f, look.epx(5f), paint)
+    }
+
+    private companion object {
+        const val WIDE = 44
+    }
+}
+
+/** Windows' line of progress. [done] null: nobody can say how much, and five dots run through. */
+@SuppressLint("ViewConstructor")
+class Bar(context: Context, private val look: Look) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var drawn = 0f
+    private var follow: ValueAnimator? = null
+
+    var done: Float? = null
+        set(to) {
+            if (field == to) return
+            val from = if (field == null) 0f else drawn
+            field = to
+            follow?.cancel()
+            // The numbers come in steps, and it follows.
+            if (to != null) follow = ValueAnimator.ofFloat(from, to).apply {
+                duration = 350
+                addUpdateListener {
+                    drawn = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            invalidate()
+        }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(getDefaultSize(0, w), look.epx(4))
+
+    override fun onDraw(canvas: Canvas) {
+        val (w, h) = width.toFloat() to height.toFloat()
+        if (done != null) {
+            paint.color = look.part(0.2f)
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.color = look.colors.accent
+            canvas.drawRect(0f, 0f, w * drawn, h, paint)
+            return
+        }
+        paint.color = look.colors.accent
+        val moves = ValueAnimator.areAnimatorsEnabled()
+        val now = SystemClock.uptimeMillis() % ROUND
+        for (i in 0 until 5) {
+            val t = if (moves) (now - i * 167) / 2600f else 0.42f + i * 0.04f
+            if (t !in 0f..1f) continue
+            val x = 2 * t - 1 // quick at both ends, slow in the middle
+            canvas.drawCircle(w * (0.5f + 0.38f * x * x * x + 0.12f * x), h / 2, h / 2, paint)
+        }
+        if (moves) postInvalidateOnAnimation()
+    }
+
+    private companion object {
+        const val ROUND = 3800L
+    }
+}
+
+/** Windows' ring of dots that run round and wait for each other: something goes on, and nobody can say how long. */
+@SuppressLint("ViewConstructor")
+class Dots(context: Context, private val look: Look) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = look.colors.accent }
+
+    override fun onDraw(canvas: Canvas) {
+        val dot = width / 20f
+        val r = width / 2f - dot
+        val moves = ValueAnimator.areAnimatorsEnabled()
+        val now = (SystemClock.uptimeMillis() % ROUND) / 1000f
+        for (i in 0 until 6) {
+            val t = if (moves) now - i * 0.167f else 0.3f + i * 0.1f
+            if (t !in 0f..TIMES.last()) continue
+            val k = (1 until TIMES.size).first { t <= TIMES[it] }
+            val part = WAYS[k - 1].getInterpolation((t - TIMES[k - 1]) / (TIMES[k] - TIMES[k - 1]))
+            val angle = Math.toRadians((ANGLES[k - 1] + (ANGLES[k] - ANGLES[k - 1]) * part - i * 6 - 90).toDouble())
+            canvas.drawCircle(width / 2f + r * cos(angle).toFloat(), height / 2f + r * sin(angle).toFloat(), dot, paint)
+        }
+        if (moves) postInvalidateOnAnimation()
+    }
+
+    private companion object {
+        const val ROUND = 4400L
+
+        /** Where a dot is after so many seconds, in degrees, and how it gets there. */
+        val TIMES = floatArrayOf(0f, 0.433f, 1.2f, 1.617f, 2.017f, 2.783f, 3.217f)
+        val ANGLES = floatArrayOf(-110f, 10f, 93f, 205f, 357f, 439f, 585f)
+        val WAYS = arrayOf(
+            PathInterpolator(0.02f, 0.33f, 0.38f, 0.77f),
+            PathInterpolator(0f, 0f, 1f, 1f),
+            PathInterpolator(0.57f, 0.17f, 0.95f, 0.75f),
+            PathInterpolator(0f, 0.19f, 0.07f, 0.72f),
+            PathInterpolator(0f, 0f, 1f, 1f),
+            PathInterpolator(0f, 0f, 0.95f, 0.37f),
+        )
     }
 }

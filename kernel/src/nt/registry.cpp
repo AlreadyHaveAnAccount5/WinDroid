@@ -11,6 +11,7 @@
 #include "../timezone.hpp"
 #include "../vm.hpp"
 #include "accounts.hpp"
+#include "colors.hpp"
 #include "keywatch.hpp"
 #include "security.hpp"
 #include "sound.hpp"
@@ -513,6 +514,7 @@ NTSYS(NtSetValueKey) {
     s = change(*k, "set values in", [&] { return reg_set_value(*k->node, name, c.arg32(3), gp<u8>(c.arg(4)), size); });
     if (nt_success(s)) value_was_set(*k->node, name, c.arg32(3), gp<u8>(c.arg(4)), size);
     if (nt_success(s) && is_timezone_switch(name)) timezone_switched();
+    if (nt_success(s)) color_was_set(*k->node, name);
     return s;
 }
 

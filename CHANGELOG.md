@@ -4,7 +4,9 @@ Versions before 0.7.3 were never published; they are listed so that the numbers 
 
 ## 0.7.8
 
-- **New look** for the app's own pages, light by day and dark by night as Android is set: Settings, the download, "Windows is off", errors, and the page about Android's process limit. The Menu button is a small round one, beside Windows where the screen has room for it.
+- **The app's own pages look and work like Windows 10 Mobile's Settings**: a list of pages with the back and Start buttons at the bottom, the same switches, buttons, dialogs, dots and page changes, for Settings, the download, "Windows is off", errors, and the page about Android's process limit. They are light or dark and in the accent colour as chosen in *Windows* (Settings > Personalization), and follow a change there at once. The fonts are Windows' own, read from its installed drive; before that they are Android's.
+- The **Menu** button is a plain gear now, beside Windows where the screen has room for it.
+- Windows starts in black from the first moment, without a flash of blue.
 - **Settings**: "Download & update" and "Import local image file" act at once, without a page in between. A running Windows is shut down in order first, after a question. A file that is no Windows image is refused before anything is stopped.
 - **Downloads** find the fastest mirror by themselves; the setting for it is gone, and an earlier choice no longer counts. The page shows the time that is left, and a download can be cancelled and resumed later.
 - Coming back from Settings no longer starts a Windows that was turned off.

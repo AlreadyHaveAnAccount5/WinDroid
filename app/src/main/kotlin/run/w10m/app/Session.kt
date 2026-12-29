@@ -35,6 +35,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     var state: State = State.Off
         private set
     var onState: (State) -> Unit = {}
+    /** The user has chosen others in Windows. */
+    var onNewColors: () -> Unit = {}
     /** Others who want to know of it: the settings, while they are to be seen. */
     private val watchers = LinkedHashSet<(State) -> Unit>()
     /** On a thread of the link. */
@@ -440,6 +442,15 @@ class Session private constructor(private val context: Context) : Link.Listener 
     override fun onCamera(line: String, memory: java.io.FileDescriptor?) = camera.take(line, memory)
 
     override fun onWifi(line: String) = wifi.take(line)
+
+    override fun onColors(light: Boolean, accent: Int) {
+        main.post {
+            val now = Colors(light, accent)
+            if (now == Colors.of(context)) return@post
+            Colors.keep(context, now)
+            onNewColors()
+        }
+    }
 
     override fun onGone() = camera.gone()
 

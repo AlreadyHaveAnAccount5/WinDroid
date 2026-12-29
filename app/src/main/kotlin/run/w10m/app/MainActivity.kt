@@ -2,14 +2,13 @@ package run.w10m.app
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -35,9 +34,13 @@ class MainActivity : Activity() {
     private lateinit var screen: Screen
     private lateinit var root: FrameLayout
     private lateinit var panel: Panel
+
+    /** The same in black: Windows starts in black whatever its colours are, and nothing is to flash before that. */
+    private lateinit var black: Panel
+    private lateinit var dark: Look
     private lateinit var guide: Guide
     private lateinit var menu: ImageView
-    private var night = false
+    private lateinit var look: Look
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +68,7 @@ class MainActivity : Activity() {
         session.onNewFrame = screen::show
         session.frame?.let { screen.show(it) }
         session.onState = ::show
+        session.onNewColors = { show(session.state) }
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         session.onSoundHint = { h ->
             val text = when (h) {
@@ -85,20 +89,19 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The app's own pages, in the colours of the day or the night. */
+    /** The app's own pages, in Windows' colours. */
     private fun pages() {
-        night = Look.night(resources.configuration)
+        look = Look(this)
         root.removeViews(1, root.childCount - 1)
-        panel = Panel(this, session, ::pick) { settings(SettingsActivity.LOGS) }
-        guide = Guide(this, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
-        val look = Look(this)
-        menu = look.icon(R.drawable.ic_menu, R.color.text).apply {
-            contentDescription = getString(R.string.menu)
-            setOnClickListener { settings(null) }
-        }
-        root.addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        dark = Look(this, look.colors.copy(light = false))
+        panel = Panel(this, look, session, ::pick) { settings(SettingsActivity.LOGS) }
+        black = Panel(this, dark, session, ::pick) { settings(SettingsActivity.LOGS) }
+        guide = Guide(this, look, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
+        menu = look.iconButton(R.drawable.ic_settings, R.string.menu) { settings(null) }
+        for (p in listOf(panel, black)) root.addView(p.apply { visibility = View.GONE }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(menu, FrameLayout.LayoutParams(look.dp(48), look.dp(48), Gravity.TOP or Gravity.END).apply { marginEnd = look.dp(12) })
+        root.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
+        root.requestApplyInsets()
         Look.bars(this)
     }
 
@@ -110,31 +113,16 @@ class MainActivity : Activity() {
 
     /** Beside Windows, where the phone's screen is longer than that of Windows; over it, and hardly to be seen, where it is not. */
     private fun placeMenu() {
-        val look = Look(this)
         val windows = session.state == Session.State.Running
+        val on = if (session.state == Session.State.Starting) dark else look
         val free = (root.height - screen.height) / 2
-        val beside = free >= look.dp(44)
-        menu.translationY = (if (!windows) bars + look.dp(4) else if (beside) (free - look.dp(48)) / 2 else 0).toFloat()
+        val beside = free >= look.epx(40)
+        // Below the camera, if that is in the corner's height and there is room.
+        menu.translationY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
+        // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
+        menu.imageTintList = ColorStateList.valueOf(if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
+        menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
         menu.alpha = if (windows && !beside) 0.5f else 1f
-    }
-
-    /** Light on a page of the app, and dark over Windows. */
-    private fun dressMenu(windows: Boolean) {
-        val look = Look(this)
-        val color = if (windows) 0x59303A44 else look.color(R.color.card)
-        val gap = look.dp(4)
-        menu.background = InsetDrawable(look.ripple(look.shape(color, 20), 20), gap)
-        menu.imageTintList = ColorStateList.valueOf(if (windows) Color.WHITE else look.color(R.color.on_tonal))
-        val p = look.dp(14)
-        menu.setPadding(p, p, p, p)
-        placeMenu()
-    }
-
-    override fun onConfigurationChanged(c: Configuration) {
-        super.onConfigurationChanged(c)
-        if (Look.night(c) == night) return
-        pages()
-        show(session.state)
     }
 
     private var resumed = false
@@ -159,7 +147,7 @@ class MainActivity : Activity() {
 
     /** A Windows program wants the camera for the first time. If nobody sees the app then, the question comes when it is seen again. */
     private var askedAt = 0L
-    private var blocked: AlertDialog? = null
+    private var blocked: Dialog? = null
 
     private fun askForCamera() {
         if (!session.camera.asking || asks || !resumed) return
@@ -172,16 +160,10 @@ class MainActivity : Activity() {
     private fun askForNames() {
         if (!session.wifi.asking || asks || !resumed) return
         asks = true
-        AlertDialog.Builder(this)
-            .setTitle(R.string.wifi_title)
-            .setMessage(R.string.wifi_why)
-            .setPositiveButton(R.string.wifi_go_on) { _, _ ->
-                askedAt = SystemClock.uptimeMillis()
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), NAMES)
-            }
-            .setNegativeButton(R.string.wifi_no) { _, _ -> named(false) }
-            .setOnCancelListener { named(false) }
-            .show()
+        Ask(this, getString(R.string.wifi_title), getString(R.string.wifi_why), R.string.wifi_go_on, R.string.wifi_no, refused = { named(false) }) {
+            askedAt = SystemClock.uptimeMillis()
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), NAMES)
+        }.show()
     }
 
     private fun named(yes: Boolean) {
@@ -224,10 +206,9 @@ class MainActivity : Activity() {
 
     private fun onlySettingsHelp(title: Int, how: Int) {
         if (isFinishing || blocked?.isShowing == true) return
-        blocked = AlertDialog.Builder(this).setTitle(title).setMessage(how)
-            .setPositiveButton(R.string.camera_blocked_open) { _, _ ->
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-            }.setNegativeButton(android.R.string.cancel, null).show()
+        blocked = Ask(this, getString(title), getString(how), R.string.camera_blocked_open) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }.apply { show() }
     }
 
     /** Android has no type for a pack, so every file can be chosen. */
@@ -243,7 +224,7 @@ class MainActivity : Activity() {
         super.onActivityResult(code, result, data)
         val pack = (if (code == PACK) data?.data else null) ?: return
         session.check(pack, wrong = { why ->
-            if (!isFinishing && !isDestroyed) AlertDialog.Builder(this).setMessage(why).setPositiveButton(android.R.string.ok, null).show()
+            if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
         }) { session.take(pack) }
     }
 
@@ -251,6 +232,7 @@ class MainActivity : Activity() {
         super.onDestroy()
         updater.onActivityDestroyed(this)
         session.onState = {}
+        session.onNewColors = {}
         session.onSoundHint = {}
         session.camera.onAsk = {}
         session.wifi.onAsk = {}
@@ -260,18 +242,23 @@ class MainActivity : Activity() {
 
     private fun show(s: Session.State) {
         val windows = s == Session.State.Running
+        if (look.old()) pages()
         guide.show(s == Session.State.Limited)
-        panel.animate().cancel()
-        if (!windows) {
-            panel.alpha = 1f
-            panel.visibility = View.VISIBLE
-            panel.show(s)
-        } else if (panel.visibility == View.VISIBLE) {
-            panel.animate().alpha(0f).setDuration(300).withEndAction { panel.visibility = View.GONE }
+        for (p in listOf(panel, black)) {
+            p.animate().cancel()
+            val here = if (s == Session.State.Starting) black else panel
+            if (windows && p.visibility == View.VISIBLE) {
+                p.animate().alpha(0f).setDuration(300).withEndAction { p.visibility = View.GONE }
+            } else {
+                p.alpha = 1f
+                p.visibility = if (!windows && p === here) View.VISIBLE else View.GONE
+                if (p.visibility == View.VISIBLE) p.show(s)
+            }
         }
+        Look.dress(this, light = look.colors.light && s != Session.State.Starting)
         // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
         window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
-        dressMenu(windows)
+        placeMenu()
         if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
