@@ -13,6 +13,10 @@ __pycache__/
 *.exe
 *.dll
 *.sys
+# Small Windows drivers, built-in apps, and patch DLLs bundled into the APK overlay
+!app/overlay/**/*.exe
+!app/overlay/**/*.dll
+!app/overlay/**/*.sys
 *.winmd
 *.pdb
 *.obj
