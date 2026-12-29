@@ -92,7 +92,32 @@ class Windows(private val context: Context) {
     private val downloadingTag = File(context.filesDir, "$PACK.dl.tag")
     private val installedTagFile = File(files, ".w10m-tag")
     private val installedSha256File = File(files, ".w10m-sha256")
-    private val mirrors = GitHubMirrors(context, BuildConfig.IMAGE_REPO)
+    private val overlayStampFile = File(files, ".w10m-overlay")
+    val mirrors = GitHubMirrors(context, BuildConfig.IMAGE_REPO)
+
+    /** Summary of small Windows overlay files bundled inside this APK. */
+    data class OverlayInfo(val fileCount: Int, val totalBytes: Long)
+
+    val overlayInfo: OverlayInfo by lazy {
+        runCatching {
+            var count = 0
+            var bytes = 0L
+            context.assets.open(OVERLAY_MANIFEST).bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.isBlank()) continue
+                    val cols = line.split('\t')
+                    if (cols.size >= 3) {
+                        count++
+                        bytes += cols[2].toLongOrNull() ?: 0L
+                    }
+                }
+            }
+            OverlayInfo(count, bytes)
+        }.getOrDefault(OverlayInfo(0, 0L))
+    }
+
+    /** Whether a Windows drive image is currently unpacked on disk. */
+    fun isImageInstalled(): Boolean = File(files, ".w10m-image").isFile
 
     /** Release tag and relative asset path on GitHub Releases for this APK build. */
     val imageTag: String = BuildConfig.IMAGE_TAG
@@ -672,7 +697,7 @@ class Windows(private val context: Context) {
     /** Boots the phone. The kernel serves its screen on the abstract socket `socket`; see [Link]. */
     fun startKernel(socket: String, width: Int, height: Int): Process {
         patchXboxConfig()
-        addFiles()
+        syncOverlay()
         kernelLog.renameTo(File(context.filesDir, "kernel.last.log")) // what a restart was for
         started = System.currentTimeMillis()
         val limited = !limit.lifted()
@@ -724,21 +749,82 @@ class Windows(private val context: Context) {
     }
 
     /**
-     * Images up to 0.7.5 lack files that Windows' own Camera needs. An APK can have them, so that nobody has to install
-     * Windows again for 140 KB. What is on the drive already stays, and an update to an image that has them takes them for its own.
+     * Syncs small Windows drivers, ARM32 forwarders, built-in apps, and patch DLLs bundled inside the APK
+     * (`assets/overlay/`) onto the unpacked Windows drive. Missing or outdated files are updated atomically
+     * before the kernel boots, so users receive fixes through APK updates without re-downloading `windows.w10p`.
      */
-    private fun addFiles() {
-        for ((path, beside) in ADDED) {
-            val to = File(drive, path)
-            if (to.exists() || !File(drive, beside).isFile) continue
-            val part = File(files, "add.part")
+    private fun syncOverlay() {
+        val imageMarker = File(files, ".w10m-image")
+        if (!imageMarker.isFile || !drive.isDirectory) return
+        val manifestHash = runCatching {
+            context.assets.open(OVERLAY_MANIFEST_SHA256).bufferedReader().use { it.readText().trim() }
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return
+
+        val stamp = "$manifestHash|${imageMarker.lastModified()}|${imageMarker.length()}"
+        val currentStamp = overlayStampFile.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }
+        if (currentStamp == stamp) return
+
+        val entries = runCatching {
+            context.assets.open(OVERLAY_MANIFEST).bufferedReader().useLines { lines ->
+                lines.mapNotNull { line ->
+                    val cols = line.split('\t')
+                    if (cols.size >= 3) Triple(cols[0], cols[1], cols[2].toLongOrNull() ?: -1L) else null
+                }.toList()
+            }
+        }.getOrNull() ?: return
+
+        val hasW10MPrograms = File(drive, "Programs/W10M").isDirectory
+        val hasSysArm32 = File(drive, "Windows/SysArm32").isDirectory
+        val hasSystem32 = File(drive, "Windows/System32").isDirectory
+        var updated = 0
+        var unchanged = 0
+        var skipped = 0
+        var failed = false
+        val part = File(files, "overlay.part")
+
+        for ((rel, expectedSha, expectedSize) in entries) {
+            if (rel.isEmpty() || rel.startsWith("/") || rel.contains("..")) continue
+            val applicable = when {
+                rel.startsWith("Programs/W10M/") -> hasW10MPrograms
+                rel.startsWith("Windows/SysArm32/") -> hasSysArm32
+                rel.startsWith("Windows/System32/") -> hasSystem32
+                else -> true
+            }
+            if (!applicable) {
+                skipped++
+                continue
+            }
+            val to = File(drive, rel)
+            val matches = to.isFile &&
+                (expectedSize < 0L || to.length() == expectedSize) &&
+                runCatching { sha256Of(to) { false }.equals(expectedSha, ignoreCase = true) }.getOrDefault(false)
+            if (matches) {
+                unchanged++
+                continue
+            }
             try {
-                context.assets.open("add/$path").use { from -> part.outputStream().use { from.copyTo(it); it.fd.sync() } }
-                if (!part.renameTo(to)) part.delete()
-            } catch (_: IOException) { // an APK without it
+                to.parentFile?.mkdirs()
+                context.assets.open("$OVERLAY_DIR/$rel").use { from ->
+                    part.outputStream().use { out ->
+                        from.copyTo(out)
+                        out.fd.sync()
+                    }
+                }
+                if (part.renameTo(to)) {
+                    updated++
+                } else {
+                    part.delete()
+                    failed = true
+                }
+            } catch (e: IOException) {
                 part.delete()
+                failed = true
+                Log.w(Session.TAG, "overlay failed for $rel: ${e.message}")
             }
         }
+
+        Log.i(Session.TAG, "overlay synced: updated=$updated, unchanged=$unchanged, skipped=$skipped")
+        if (!failed) runCatching { overlayStampFile.writeText(stamp) }
     }
 
     /**
@@ -791,16 +877,9 @@ class Windows(private val context: Context) {
     companion object {
         /** The asset, and the copy. */
         private const val PACK = "windows.w10p"
-
-        /**
-         * What an APK can add to a Windows from an older image, and the file that Windows must have for it to be of use: our camera
-         * component for 32-bit programs, and what Media Foundation loads before it shows a video. Without that the program ends.
-         */
-        private val ADDED = listOf(
-            "Windows/SysArm32/pntcamera.dll" to "Windows/System32/pntcamera.dll",
-            "Windows/SysArm32/VideoSinkOTA.dll" to "Windows/SysArm32/mfpalwp.dll",
-            "Windows/System32/VideoSinkOTA.dll" to "Windows/System32/mfpalwp.dll",
-        )
+        private const val OVERLAY_DIR = "overlay"
+        private const val OVERLAY_MANIFEST = "overlay-manifest.tsv"
+        private const val OVERLAY_MANIFEST_SHA256 = "overlay-manifest.sha256"
 
         private const val SKIPPED_IMAGE_TAG = "skipped_image_tag"
         private const val SKIPPED_IMAGE_SHA256 = "skipped_image_sha256"

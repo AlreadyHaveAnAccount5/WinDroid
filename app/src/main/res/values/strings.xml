@@ -84,4 +84,80 @@
     <string name="sound_android_is_silent">Android\'s media volume is 0</string>
     <string name="sound_another_app_plays">Another app or a call has the sound</string>
     <string name="sound_no_stream">Android gives no sound output</string>
+
+    <!-- Settings & Menu -->
+    <string name="menu">Menu</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_update">App Version &amp; Updates</string>
+    <string name="settings_section_mirror">Download Mirror</string>
+    <string name="settings_section_image">Windows Image</string>
+    <string name="settings_section_tools">Logs &amp; System</string>
+    <string name="settings_version_format">WinDroid %1$s (%2$d)</string>
+    <string name="settings_auto_update">Auto-check updates on cold start (every 12h)</string>
+    <string name="settings_view_logs">View Logs</string>
+    <string name="settings_logs_empty">No logs recorded yet</string>
+    <string name="settings_logs_kernel">Kernel</string>
+    <string name="settings_logs_unpack">Unpack</string>
+    <string name="settings_logs_previous">Previous</string>
+    <string name="settings_turn_off_confirm">Shut down Windows now? Open programs will be asked to save and close.</string>
+
+    <!-- Mirrors -->
+    <string name="mirror_auto">Auto (fastest mirror)</string>
+    <string name="mirror_auto_with_host">Auto · %1$s</string>
+    <string name="mirror_official">GitHub Official (github.com)</string>
+    <string name="mirror_custom">Custom proxy URL…</string>
+    <string name="mirror_custom_title">Custom GitHub proxy URL</string>
+    <string name="mirror_custom_hint">https://gh-proxy.com/</string>
+    <string name="mirror_custom_invalid">Please enter a valid HTTPS URL (e.g. https://gh-proxy.com/).</string>
+    <string name="mirror_summary_hint">Used for both app self-updates and Windows image downloads. Tap to switch.</string>
+    <string name="mirror_dialog_title">Select Download Mirror</string>
+
+    <!-- Windows Image Info -->
+    <string name="image_target_label">Target image</string>
+    <string name="image_installed_label">Installed image</string>
+    <string name="image_sha_label">Image SHA-256</string>
+    <string name="image_status_label">Image status</string>
+    <string name="image_overlay_label">APK Windows patches</string>
+    <string name="image_installed_builtin">Built into APK</string>
+    <string name="image_installed_none">Not installed</string>
+    <string name="image_installed_unknown">Installed (legacy, untagged)</string>
+    <string name="image_installed_local">Local import (%1$s)</string>
+    <string name="image_status_ok">Up to date</string>
+    <string name="image_status_update">Update available (%1$s)</string>
+    <string name="image_status_missing">Needs download or local import</string>
+    <string name="image_overlay_summary">%1$d files (%2$s)</string>
+    <string name="image_overlay_none">None</string>
+
+    <!-- App Self-Update -->
+    <string name="update_action_check">Check for updates</string>
+    <string name="update_action_checking">Checking…</string>
+    <string name="update_action_download">Download update</string>
+    <string name="update_action_downloading">Downloading…</string>
+    <string name="update_action_install">Install update</string>
+    <string name="update_action_installing">Preparing installer…</string>
+    <string name="update_action_retry">Retry</string>
+    <string name="update_action_later">Later</string>
+    <string name="update_status_never_checked">Not checked yet</string>
+    <string name="update_status_up_to_date">Up to date</string>
+    <string name="update_status_checking">Checking GitHub Releases…</string>
+    <string name="update_status_available">New version available: v%1$s (%2$s)</string>
+    <string name="update_status_downloading">Downloading v%1$s · %2$s / %3$s (%4$d%%)</string>
+    <string name="update_status_downloading_host">Downloading v%1$s · %2$s / %3$s (%4$d%%) · %5$s</string>
+    <string name="update_status_ready">Ready to install v%1$s (%2$s)</string>
+    <string name="update_status_installing">Verifying APK and opening installer…</string>
+    <string name="update_status_failed">Update check failed: %1$s</string>
+    <string name="update_last_checked">Last checked %1$s</string>
+    <string name="update_just_now">just now</string>
+    <string name="update_prompt_title">Update available: WinDroid v%1$s</string>
+    <string name="update_prompt_size_installer">Package size: %1$s. Android\'s installer will ask you to confirm.</string>
+    <string name="update_prompt_image_note">Note: This release also pairs with Windows image %1$s (you can update or keep your current image; files and settings stay).</string>
+    <string name="update_toast_busy">An update check or download is already in progress.</string>
+    <string name="update_toast_up_to_date">WinDroid %1$s is already up to date.</string>
+    <string name="update_toast_updated">Updated to WinDroid %1$s</string>
+    <string name="update_toast_allow_installs">Allow WinDroid to install apps, then come back to continue updating.</string>
+    <string name="update_toast_no_installer">No Android package installer is available on this device.</string>
+    <string name="update_toast_failed">Update failed: %1$s</string>
+    <string name="update_reason_network">network or mirror unreachable</string>
+    <string name="update_reason_verify">APK signature or checksum verification failed</string>
+    <string name="update_reason_storage">not enough free storage space</string>
 </resources>

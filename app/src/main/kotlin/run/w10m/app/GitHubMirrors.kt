@@ -11,13 +11,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Selects the fastest reachable source for GitHub Release downloads: official `github.com` when it answers
- * quickly, or the fastest working public GitHub proxy (helpful in mainland China where direct GitHub downloads
- * are often slow or blocked). Mirrors are probed before use and switched automatically on failure or low speed.
+ * Selects the source for GitHub Release downloads (both Windows images and in-app APK updates):
+ * automatic fastest-mirror probing (direct `github.com` or the fastest reachable public GitHub proxy),
+ * official `github.com`, or a user-selected / custom GitHub proxy.
  *
  * Adapted from the mirror-probing and failover design of WindySha/Ditto (`PackageMirrors` / `UpdateClient`).
  */
-class GitHubMirrors(context: Context, repo: String) {
+class GitHubMirrors(context: Context, val repo: String) {
+    enum class Mode { AUTO, OFFICIAL, PROXY }
+
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     val official: String = "https://github.com/$repo"
@@ -30,26 +32,100 @@ class GitHubMirrors(context: Context, repo: String) {
         activeConnection?.disconnect()
     }
 
-    /** Returns the cached best base (probing if missing or older than [maxAgeMs]). */
-    fun first(probePath: String, maxAgeMs: Long = STALE_MS, cancelled: () -> Boolean = { false }): String {
+    fun mode(): Mode = when (prefs.getString(KEY_MODE, MODE_AUTO)) {
+        MODE_OFFICIAL -> Mode.OFFICIAL
+        MODE_PROXY -> if (selectedProxyPrefix() != null) Mode.PROXY else Mode.AUTO
+        else -> Mode.AUTO
+    }
+
+    /** Normalized `https://.../` proxy prefix when [mode] is [Mode.PROXY], or null. */
+    fun selectedProxyPrefix(): String? = prefs.getString(KEY_PROXY, null)?.let(::normalizeProxyPrefix)
+
+    /** Base URL forced by the user's manual mirror choice, or null in [Mode.AUTO]. */
+    fun manualBase(): String? = when (mode()) {
+        Mode.AUTO -> null
+        Mode.OFFICIAL -> official
+        Mode.PROXY -> selectedProxyPrefix()?.let { it + official }
+    }
+
+    /** Currently active base URL (manual selection, cached auto choice, or official fallback). */
+    fun activeBase(): String {
+        manualBase()?.let { return it }
+        val cached = prefs.getString(KEY_URL, null)
+        return if (cached != null && isKnownAutoBase(cached)) cached else official
+    }
+
+    /** Host name of the currently active or cached mirror. */
+    fun activeHost(): String = hostOf(activeBase())
+
+    /** Cached auto-probed host, or null if never probed yet. */
+    fun cachedAutoHost(): String? = prefs.getString(KEY_URL, null)?.takeIf(::isKnownAutoBase)?.let(::hostOf)
+
+    fun setAuto() {
+        prefs.edit()
+            .putString(KEY_MODE, MODE_AUTO)
+            .remove(KEY_PROXY)
+            .remove(KEY_URL)
+            .remove(KEY_CHECKED_AT)
+            .apply()
+    }
+
+    fun setOfficial() {
+        prefs.edit()
+            .putString(KEY_MODE, MODE_OFFICIAL)
+            .remove(KEY_PROXY)
+            .apply()
+    }
+
+    /** Sets a user-chosen proxy prefix (built-in or custom HTTPS URL). Returns false if invalid. */
+    fun setProxy(prefix: String): Boolean {
+        val normalized = normalizeProxyPrefix(prefix) ?: return false
+        prefs.edit()
+            .putString(KEY_MODE, MODE_PROXY)
+            .putString(KEY_PROXY, normalized)
+            .apply()
+        return true
+    }
+
+    private fun isKnownAutoBase(url: String): Boolean = url == official || url in proxies
+
+    /**
+     * Returns the first base to try: the user's chosen mirror when set manually, or the cached/probed
+     * fastest mirror in [Mode.AUTO].
+     */
+    fun first(
+        probePath: String,
+        maxAgeMs: Long = STALE_MS,
+        expectBinary: Boolean = true,
+        cancelled: () -> Boolean = { false },
+    ): String {
+        manualBase()?.let { return it }
         val cachedUrl = prefs.getString(KEY_URL, null)
         val checkedAt = prefs.getLong(KEY_CHECKED_AT, 0L)
-        val valid = cachedUrl != null && (cachedUrl == official || cachedUrl in proxies)
+        val valid = cachedUrl != null && isKnownAutoBase(cachedUrl)
         val fresh = valid && (System.currentTimeMillis() - checkedAt) in 0 until maxAgeMs
         if (fresh) return cachedUrl!!
-        val chosen = choose(probePath, avoid = emptySet(), cancelled = cancelled)
-        if (chosen != null) save(chosen)
+        val chosen = choose(probePath, avoid = emptySet(), expectBinary = expectBinary, cancelled = cancelled)
+        if (chosen != null) saveAuto(chosen)
         return chosen ?: cachedUrl?.takeIf { valid } ?: official
     }
 
-    /** Probes remaining bases excluding [tried], saves the fastest working one, or returns null if none works. */
-    fun next(probePath: String, tried: Set<String>, cancelled: () -> Boolean = { false }): String? {
-        val chosen = choose(probePath, avoid = tried, cancelled = cancelled) ?: return null
-        save(chosen)
+    /**
+     * Probes remaining bases excluding [tried] and returns the fastest working fallback, or null if none works.
+     * Preserves the user's manual mirror preference (only updates the auto cache in [Mode.AUTO]).
+     */
+    fun next(
+        probePath: String,
+        tried: Set<String>,
+        expectBinary: Boolean = true,
+        cancelled: () -> Boolean = { false },
+    ): String? {
+        val chosen = choose(probePath, avoid = tried, expectBinary = expectBinary, cancelled = cancelled) ?: return null
+        if (mode() == Mode.AUTO) saveAuto(chosen)
         return chosen
     }
 
-    private fun save(base: String) {
+    private fun saveAuto(base: String) {
         prefs.edit().putString(KEY_URL, base).putLong(KEY_CHECKED_AT, System.currentTimeMillis()).apply()
     }
 
@@ -59,11 +135,16 @@ class GitHubMirrors(context: Context, repo: String) {
         data object Failed : ProbeResult
     }
 
-    private fun choose(probePath: String, avoid: Set<String>, cancelled: () -> Boolean): String? {
+    private fun choose(
+        probePath: String,
+        avoid: Set<String>,
+        expectBinary: Boolean,
+        cancelled: () -> Boolean,
+    ): String? {
         val pool = Executors.newCachedThreadPool()
         try {
             val officialFuture = if (official !in avoid) {
-                pool.submit(Callable { probe(official, probePath, cancelled) })
+                pool.submit(Callable { probe(official, probePath, expectBinary, cancelled) })
             } else {
                 null
             }
@@ -89,7 +170,7 @@ class GitHubMirrors(context: Context, repo: String) {
 
             val candidates = proxies.filter { it !in avoid }
             val proxyFutures = candidates.map { base ->
-                base to pool.submit(Callable { probe(base, probePath, cancelled) })
+                base to pool.submit(Callable { probe(base, probePath, expectBinary, cancelled) })
             }
 
             val deadline = SystemClock.elapsedRealtime() + CHECK_TIMEOUT_MS
@@ -117,14 +198,20 @@ class GitHubMirrors(context: Context, repo: String) {
         }
     }
 
-    private fun probe(base: String, probePath: String, cancelled: () -> Boolean): ProbeResult {
+    private fun probe(
+        base: String,
+        probePath: String,
+        expectBinary: Boolean,
+        cancelled: () -> Boolean,
+    ): ProbeResult {
         if (cancelled()) return ProbeResult.Failed
         val start = SystemClock.elapsedRealtime()
         var conn: HttpURLConnection? = null
         return try {
             conn = open(
                 urlOf(base, probePath),
-                rangeHeader = "bytes=0-63",
+                rangeHeader = if (expectBinary) "bytes=0-63" else null,
+                acceptHeader = if (expectBinary) "application/octet-stream" else "application/json, text/plain, */*",
                 connectTimeoutMs = 5_000,
                 readTimeoutMs = 5_000,
                 trackActive = false,
@@ -134,11 +221,20 @@ class GitHubMirrors(context: Context, repo: String) {
             val contentType = conn.contentType.orEmpty()
             when {
                 code == HttpURLConnection.HTTP_NOT_FOUND && base == official -> ProbeResult.NotFound
-                (code == HttpURLConnection.HTTP_PARTIAL || code == HttpURLConnection.HTTP_OK) &&
+                expectBinary && (code == HttpURLConnection.HTTP_PARTIAL || code == HttpURLConnection.HTTP_OK) &&
                     !contentType.startsWith("text/", ignoreCase = true) -> {
-                    // Read a few bytes to make sure the proxy actually streams data rather than hanging after headers.
                     conn.inputStream.use { it.read(ByteArray(64)) }
                     ProbeResult.Ok(SystemClock.elapsedRealtime() - start)
+                }
+                !expectBinary && code == HttpURLConnection.HTTP_OK &&
+                    !contentType.startsWith("text/html", ignoreCase = true) -> {
+                    val sample = conn.inputStream.use { input ->
+                        val buf = ByteArray(256)
+                        val n = input.read(buf)
+                        if (n > 0) String(buf, 0, n, Charsets.UTF_8).trimStart() else ""
+                    }
+                    if (sample.startsWith("{")) ProbeResult.Ok(SystemClock.elapsedRealtime() - start)
+                    else ProbeResult.Failed
                 }
                 else -> ProbeResult.Failed
             }
@@ -153,6 +249,7 @@ class GitHubMirrors(context: Context, repo: String) {
     fun open(
         startUrl: String,
         rangeHeader: String? = null,
+        acceptHeader: String = "application/octet-stream",
         connectTimeoutMs: Int = 15_000,
         readTimeoutMs: Int = 30_000,
         trackActive: Boolean = true,
@@ -170,7 +267,7 @@ class GitHubMirrors(context: Context, repo: String) {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("User-Agent", "WinDroid/${BuildConfig.VERSION_NAME}")
-                setRequestProperty("Accept", "application/octet-stream")
+                setRequestProperty("Accept", acceptHeader)
                 setRequestProperty("Cache-Control", "no-cache")
                 if (rangeHeader != null) setRequestProperty("Range", rangeHeader)
             }
@@ -198,8 +295,14 @@ class GitHubMirrors(context: Context, repo: String) {
     companion object {
         private const val TAG = "GitHubMirrors"
         private const val PREFS = "github_mirrors"
+        private const val KEY_MODE = "mode"
+        private const val KEY_PROXY = "proxy_prefix"
         private const val KEY_URL = "url"
         private const val KEY_CHECKED_AT = "checked_at"
+
+        private const val MODE_AUTO = "auto"
+        private const val MODE_OFFICIAL = "official"
+        private const val MODE_PROXY = "proxy"
 
         const val GOOD_ENOUGH_MS = 4_000L
         const val CHECK_TIMEOUT_MS = 10_000L
@@ -224,6 +327,15 @@ class GitHubMirrors(context: Context, repo: String) {
             "https://github.ednovas.xyz/",
             "https://gh.llkk.cc/",
         )
+
+        fun normalizeProxyPrefix(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val candidate = if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+            val parsed = runCatching { URL(candidate) }.getOrNull() ?: return null
+            if (!parsed.protocol.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank()) return null
+            return candidate
+        }
 
         fun urlOf(base: String, path: String): String = "${base.trimEnd('/')}/${path.trimStart('/')}"
 

@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -24,19 +22,18 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.util.Locale
 
-/** The screen of Windows; before it is there, how far it is; and the log over both. */
+/** The screen of Windows; before it is there, how far it is; and the Menu button over both. */
 class MainActivity : Activity() {
     private lateinit var session: Session
+    private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
     private lateinit var panel: LinearLayout
     private lateinit var title: TextView
@@ -47,16 +44,14 @@ class MainActivity : Activity() {
     private lateinit var retry: Button
     private lateinit var other: Button
     private lateinit var guide: Guide
-    private lateinit var log: ScrollView
-    private lateinit var logBar: LinearLayout
-    private lateinit var gpu: CheckBox
-    private lateinit var logText: TextView
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
-    override fun onCreate(saved: Bundle?) {
-        super.onCreate(saved)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         session = Session.get(this)
+        updater = AppUpdater.get(this)
+        updater.onAppStart()
 
         screen = Screen(this)
         title = TextView(this).apply {
@@ -95,51 +90,19 @@ class MainActivity : Activity() {
             addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
             for (b in listOf(download, pick, retry, other)) addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(16) })
         }
-        logText = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 9f
-            setTextColor(Color.GREEN)
-            setTextIsSelectable(true)
-        }
-        log = ScrollView(this).apply {
-            setBackgroundColor(0xE0000000.toInt())
-            setPadding(dp(8), dp(48), dp(8), dp(8))
-            addView(logText)
-            visibility = View.GONE
-        }
-        val logButton = TextView(this).apply {
-            setText(R.string.log)
+        val menuButton = TextView(this).apply {
+            setText(R.string.menu)
             setTextColor(Color.WHITE)
             setBackgroundColor(0x60808080)
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { toggleLog() }
-        }
-        logBar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(64), 0)
-            // The text is renewed every second, which ends a selection.
-            addView(Button(this@MainActivity).apply {
-                setText(R.string.copy)
-                isAllCaps = false
-                setOnClickListener { copyLog() }
-            })
-            gpu = CheckBox(this@MainActivity).apply {
-                setText(R.string.gpu)
-                setTextColor(Color.WHITE)
-                isChecked = session.windows.gpu
-                setOnCheckedChangeListener { _, on -> session.windows.gpu = on }
-            }
-            addView(gpu)
-            visibility = View.GONE
+            setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
             addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(log, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(logBar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
-            addView(logButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
+            addView(menuButton, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
         })
         window.insetsController?.apply {
             systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -176,6 +139,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         resumed = false
+        updater.onActivityPaused(this)
     }
 
     override fun onResume() {
@@ -184,6 +148,7 @@ class MainActivity : Activity() {
         guide.look()
         askForCamera()
         askForNames()
+        updater.onActivityResumed(this)
     }
 
     /** A question for a permission is on the screen: the camera's, or that for the names of Wi-Fi networks. */
@@ -278,6 +243,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        updater.onActivityDestroyed(this)
         session.onState = {}
         session.onSoundHint = {}
         session.camera.onAsk = {}
@@ -340,37 +306,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toggleLog() {
-        val on = log.visibility != View.VISIBLE
-        log.visibility = if (on) View.VISIBLE else View.GONE
-        logBar.visibility = log.visibility
-        gpu.visibility = if (session.windows.gpuDriver()) View.VISIBLE else View.GONE
-        if (on) refreshLog()
-    }
-
-    /** The end of the log of what is going on: the unpacker's or the kernel's. */
-    private fun logEnd(bytes: Int): String {
-        val w = session.windows
-        return (if (session.state is Session.State.Unpacking) null else Windows.tail(w.kernelLog, bytes).ifEmpty { null }) ?: Windows.tail(w.unpackLog, bytes)
-    }
-
-    private fun copyLog() {
-        // Android passes at most 1 MB, two bytes a letter.
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.log), logEnd(200_000)))
-        // Android 13 and later show by themselves that something was copied.
-        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun refreshLog() {
-        if (log.visibility != View.VISIBLE || isDestroyed) return
-        val text = logEnd(20000)
-        if (text != logText.text.toString()) {
-            logText.text = text
-            log.post { log.fullScroll(View.FOCUS_DOWN) }
-        }
-        log.postDelayed(::refreshLog, 1000)
-    }
-
     /** Keys of a keyboard. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         val volume = when (e.keyCode) {
@@ -380,7 +315,7 @@ class MainActivity : Activity() {
             else -> 0
         }
         if (volume != 0) {
-            val windows = session.state == Session.State.Running && log.visibility != View.VISIBLE
+            val windows = session.state == Session.State.Running
             return windows && session.volume(volume, e.action == KeyEvent.ACTION_DOWN) || super.dispatchKeyEvent(e)
         }
         val code = when (e.keyCode) {
@@ -423,7 +358,7 @@ class MainActivity : Activity() {
             else -> return super.dispatchKeyEvent(e)
         }
         val link = session.link
-        if (link == null || session.state != Session.State.Running || log.visibility == View.VISIBLE) return super.dispatchKeyEvent(e)
+        if (link == null || session.state != Session.State.Running) return super.dispatchKeyEvent(e)
         if (e.action == KeyEvent.ACTION_DOWN || e.action == KeyEvent.ACTION_UP) link.key(code, e.action == KeyEvent.ACTION_DOWN)
         return true
     }
@@ -431,9 +366,7 @@ class MainActivity : Activity() {
     /** Android's Back is Windows' Back button too. */
     private fun back() {
         val link = session.link
-        if (log.visibility == View.VISIBLE) {
-            toggleLog()
-        } else if (link != null && session.state == Session.State.Running) {
+        if (link != null && session.state == Session.State.Running) {
             link.key(0xA6, true) // VK_BROWSER_BACK
             link.key(0xA6, false)
         } else {

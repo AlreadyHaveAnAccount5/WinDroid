@@ -2,6 +2,12 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.7
+
+- **Settings menu & launcher shortcut**: long-press the WinDroid launcher icon (patterned after iDroid) or tap the top-right **Menu** button (replacing the old Log button) to open Settings with live log viewer, app version & update controls, download mirror selector, Windows image info, GPU toggle, and shutdown.
+- **In-app self-update**: automatically checks GitHub Releases every 12 hours on cold start (and manually from Settings), downloads with mirror acceleration and resume, verifies SHA-256 and APK signing certificate lineage, and prompts to install with release notes. Respects the user's selected download mirror and preserves existing/local Windows images.
+- **Bundled small Windows overlay updates**: small Windows drivers (`pntd3d.dll`, `pntspeaker.dll`, 64/32-bit `pntcamera.dll`), ARM32 forwarders, `VideoSinkOTA.dll`, and built-in W10M apps (~1.2 MB total) are now bundled inside the APK and synced incrementally on boot, avoiding frequent re-downloads of the ~670 MB `windows.w10p` image.
+
 ## 0.7.6
 
 - **Office Mobile (Word, Excel, PowerPoint, OneNote)** no longer crashes on startup with `0xC0000602` due to expired embedded

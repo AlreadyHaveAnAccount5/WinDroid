@@ -49,7 +49,7 @@ fi
 
 # Warn if app/build.gradle.kts points to a different default tag.
 if grep -q 'val appVersion' app/build.gradle.kts; then
-  APP_VER="$(sed -n 's/^val appVersion = "\([^"]*\)"/\1/p' app/build.gradle.kts | head -n1)"
+  APP_VER="$(sed -nE 's/^val appVersion = .*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts | head -n1)"
   if [[ -n "$APP_VER" && "v${APP_VER}" != "$TAG" ]]; then
     echo "[publish] NOTE: app/build.gradle.kts appVersion is ${APP_VER}, publishing image to ${TAG}." >&2
   fi

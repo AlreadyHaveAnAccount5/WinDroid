@@ -19,12 +19,13 @@ CURRENT_TAG="${CURRENT_TAG:-}"
 FORCE_PUBLISH="${FORCE_PUBLISH:-false}"
 IMAGE_ASSET="${IMAGE_ASSET:-windows.w10p}"
 
-# Files/directories whose changes affect the contents of windows.w10p (see scripts/build_image.sh).
+# Files/directories whose changes require publishing a new full windows.w10p image.
+# Note: small Windows drivers (kernel/driver), built-in apps (apps/), and patch DLLs are now
+# bundled into the APK via app/overlay/ and synced on boot, so changes there no longer force
+# users to re-download the large ~670 MB windows.w10p image.
 IMAGE_PATHS=(
   crates/w10m-image
   crates/w10m-pack
-  apps
-  kernel/driver
   scripts/build_image.sh
 )
 
@@ -84,7 +85,7 @@ if [[ "$NEEDS_IMAGE" == "true" && -n "$CURRENT_TAG" ]]; then
 elif [[ -n "$PREV_IMAGE_TAG" ]]; then
   IMAGE_TAG="$PREV_IMAGE_TAG"
 else
-  APP_VER="$(sed -n 's/^val appVersion = "\([^"]*\)"/\1/p' app/build.gradle.kts | head -n1)"
+  APP_VER="$(sed -nE 's/^val appVersion = .*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts | head -n1)"
   IMAGE_TAG="${CURRENT_TAG:-v${APP_VER:-0.0.0}}"
 fi
 

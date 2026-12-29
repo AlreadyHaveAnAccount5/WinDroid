@@ -83,4 +83,80 @@
     <string name="sound_android_is_silent">Android 的媒体音量为 0，听不到 Windows 的声音</string>
     <string name="sound_another_app_plays">其他应用或通话正在使用声音</string>
     <string name="sound_no_stream">Android 没有提供声音输出</string>
+
+    <!-- Settings & Menu -->
+    <string name="menu">菜单</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_section_update">版本与更新</string>
+    <string name="settings_section_mirror">下载镜像源</string>
+    <string name="settings_section_image">Windows 镜像信息</string>
+    <string name="settings_section_tools">日志与系统</string>
+    <string name="settings_version_format">WinDroid %1$s（%2$d）</string>
+    <string name="settings_auto_update">冷启动自动检查更新（每 12 小时）</string>
+    <string name="settings_view_logs">查看日志</string>
+    <string name="settings_logs_empty">暂无日志记录</string>
+    <string name="settings_logs_kernel">内核日志</string>
+    <string name="settings_logs_unpack">解包日志</string>
+    <string name="settings_logs_previous">上次日志</string>
+    <string name="settings_turn_off_confirm">确定现在关闭 Windows 吗？正在运行的程序会保存并关闭。</string>
+
+    <!-- Mirrors -->
+    <string name="mirror_auto">自动测速（最快镜像）</string>
+    <string name="mirror_auto_with_host">自动 · %1$s</string>
+    <string name="mirror_official">GitHub 官方源（github.com）</string>
+    <string name="mirror_custom">自定义加速镜像地址…</string>
+    <string name="mirror_custom_title">输入自定义 GitHub 镜像地址</string>
+    <string name="mirror_custom_hint">https://gh-proxy.com/</string>
+    <string name="mirror_custom_invalid">请输入有效的 HTTPS 地址（例如 https://gh-proxy.com/）。</string>
+    <string name="mirror_summary_hint">同时用于 App 自更新与 Windows 系统镜像下载，点击可切换。</string>
+    <string name="mirror_dialog_title">选择下载镜像源</string>
+
+    <!-- Windows Image Info -->
+    <string name="image_target_label">目标镜像版本</string>
+    <string name="image_installed_label">已安装镜像</string>
+    <string name="image_sha_label">镜像 SHA-256</string>
+    <string name="image_status_label">镜像状态</string>
+    <string name="image_overlay_label">APK 内置补丁文件</string>
+    <string name="image_installed_builtin">APK 内置</string>
+    <string name="image_installed_none">尚未安装</string>
+    <string name="image_installed_unknown">已安装（旧版本，无标签）</string>
+    <string name="image_installed_local">本地导入（%1$s）</string>
+    <string name="image_status_ok">已是最新</string>
+    <string name="image_status_update">可更新至 %1$s</string>
+    <string name="image_status_missing">待下载或从本地导入</string>
+    <string name="image_overlay_summary">%1$d 个文件（%2$s）</string>
+    <string name="image_overlay_none">无</string>
+
+    <!-- App Self-Update -->
+    <string name="update_action_check">检查更新</string>
+    <string name="update_action_checking">正在检查…</string>
+    <string name="update_action_download">下载更新</string>
+    <string name="update_action_downloading">正在下载…</string>
+    <string name="update_action_install">立即安装</string>
+    <string name="update_action_installing">正在准备安装…</string>
+    <string name="update_action_retry">重试</string>
+    <string name="update_action_later">稍后再说</string>
+    <string name="update_status_never_checked">尚未检查更新</string>
+    <string name="update_status_up_to_date">已是最新版本</string>
+    <string name="update_status_checking">正在检查 GitHub Release…</string>
+    <string name="update_status_available">发现新版本：v%1$s（%2$s）</string>
+    <string name="update_status_downloading">正在下载 v%1$s · %2$s / %3$s（%4$d%%）</string>
+    <string name="update_status_downloading_host">正在下载 v%1$s · %2$s / %3$s（%4$d%%）· %5$s</string>
+    <string name="update_status_ready">已下载 v%1$s（%2$s），可以安装</string>
+    <string name="update_status_installing">正在校验安装包并调用系统安装…</string>
+    <string name="update_status_failed">更新检查失败：%1$s</string>
+    <string name="update_last_checked">上次检查：%1$s</string>
+    <string name="update_just_now">刚刚</string>
+    <string name="update_prompt_title">发现新版本：WinDroid v%1$s</string>
+    <string name="update_prompt_size_installer">安装包大小：%1$s。将调用系统安装程序完成更新。</string>
+    <string name="update_prompt_image_note">提示：此版本对应新版 Windows 镜像 %1$s（更新后可选择下载新镜像或继续使用现有镜像，文件和设置均会保留）。</string>
+    <string name="update_toast_busy">正在检查或下载更新，请稍候。</string>
+    <string name="update_toast_up_to_date">当前 WinDroid %1$s 已是最新版本。</string>
+    <string name="update_toast_updated">已更新到 WinDroid %1$s</string>
+    <string name="update_toast_allow_installs">请允许 WinDroid 安装未知应用，然后返回继续更新。</string>
+    <string name="update_toast_no_installer">未找到系统应用安装程序。</string>
+    <string name="update_toast_failed">更新失败：%1$s</string>
+    <string name="update_reason_network">网络或镜像源无法访问</string>
+    <string name="update_reason_verify">安装包签名或 SHA-256 校验未通过</string>
+    <string name="update_reason_storage">存储空间不足</string>
 </resources>

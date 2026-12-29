@@ -4,8 +4,10 @@ Reports from real phones help most: which phone, which Android, how far Windows 
 
 ## What must not come in
 
-- **Files of Microsoft's**, whole or in part: programs, DLLs, packages, registry hives, symbols, disassembly, fonts, pictures. That
-  goes for issues and pull requests, too. `scripts/check_tree.py` finds the usual kinds; GitHub Actions runs it.
+- **Large system images, cabinets, registry hives, symbols, or secrets**: `.w10p` packs, `.cab` packages, registry hives, PDBs,
+  disassembly, and signing keys/secrets must not be committed (`scripts/check_tree.py` checks this; GitHub Actions runs it).
+  Small Windows drivers, built-in apps, and patch DLLs used for incremental APK updates live under `app/overlay/` (kept small
+  so users do not need to re-download the full `windows.w10p` image).
 - **Ways around licences and copy protection**: keys, patched checks, made-up licences or device identities, private licence code
   of Microsoft's. Pull requests and questions about it are closed.
 - **Changed files of Windows.** They stay as they are on the drive. Where the kernel has to change something in memory, it is listed
