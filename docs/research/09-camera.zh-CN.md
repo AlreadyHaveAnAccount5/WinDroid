@@ -27,7 +27,7 @@ Camera2（App 进程）→ 共享内存（4 格，NV12）→ \Device\PntCamera�
 | App | `Camera.kt`，crate `w10m-camera` | 列出摄像头；按内核的要求开关；把 YUV 转成 BT.601 有限范围的 NV12 放进共享内存；第一次需要时请求 CAMERA 权限 |
 | 共享内存 | `driver/common/camera.hpp` | 4 格，每格 4 MB；futex 唤醒；Windows 一侧只能读，`VirtualProtect` 也不能改成可写；只有得到同意的程序才映射它；流结束后内存还给系统，不留画面 |
 | 内核 | `src/nt/camera.cpp` | 设备 `\\.\PntCamera`；同一时间只有一个流；权限；宣布两个设备接口（KSCATEGORY_VIDEO_CAMERA） |
-| 媒体源 | `driver/camera/main.cpp` | 约 16 KB，ARM64。ARM32 的一份也能构建，**没有运行过** |
+| 媒体源 | `driver/camera/main.cpp` | 约 16 KB，ARM64；0.7.5 起另有一份给 ARM32 程序，放在 `SysArm32`，见第 11 节 |
 
 每幅 1920x1440 的转换在 Mac 上用 150–194 µs。读画面的平均延迟 1–9 ms（从 Android 的时间戳到程序拿到）。【实测】
 
@@ -123,8 +123,8 @@ Camera2（App 进程）→ 共享内存（4 格，NV12）→ \Device\PntCamera�
 |---|---|
 | 真手机 | 第 1 至 8 节的结果全部来自 VM |
 | MediaCapture 的默认设置 | 默认是声音加画面；没有麦克风设备时失败，要明确写 `StreamingCaptureMode.Video`。等声音的部分有了麦克风再看 |
-| ARM32 应用 | DLL 能构建，没有运行过 |
-| CameraCaptureUI、直接使用 MFCaptureEngine | 没有试过 |
+| 手机怎么拿着 | Windows 没有方向传感器，见第 11 节末尾 |
+| CameraCaptureUI | 没有试过（MFCaptureEngine 能用：系统自带的相机就用它拍照） |
 | 录像、全尺寸照片、固定 30 幅 | 以后 |
 | 测试包的一次异常 | 测试包直接用 Media Foundation 失败之后切到后台，5 秒后被系统结束（没有及时完成挂起）。预览后离开则正常挂起。【推断】是测试包自己没有收尾；没有查清 |
 
@@ -150,3 +150,56 @@ Camera2（App 进程）→ 共享内存（4 格，NV12）→ \Device\PntCamera�
 - “相机+” 1.0.5：登记还没有时显示“Windows 正在准备相机……”，每秒再试，最多 25 秒，登记好后自动出现画面；其他错误在错误码后写出是哪一步（1 MediaCapture，2 读取器，3 开始，4 以后），日志里也有。
 - `Camera.kt`：Android 的相机服务重启的瞬间，`openCamera` 抛出 IllegalArgumentException，整个 App 退出；现在和其他失败一样稍后再试。
 - 重现方法：删掉上面两个登记和值 `SGCH`，再打开“相机+”。
+
+## 11. 系统自带的相机报 80040154（0.7.5 修复）
+
+在真手机（Galaxy S26，Android 17）上，Windows 自带的相机显示 “Can't start your camera”，0xA00F4246(0x80040154)。这次同样和手机、Android 都无关。除另有说明外，以下都是 2026-12-28 在 VM 里实测的。修复后，那台手机上不再有这个提示，相机也打开了，但程序随后因为另一个原因结束（第 12 节）。
+
+- 0x80040154 的意思是“类没有注册”。`Microsoft.CameraApp.WP.exe`（2017.125.41.0）是 **ARM32** 程序，媒体源要载入 32 位进程；而我们只有 ARM64 的一份，也只登记在注册表的 64 位部分。
+  一个 32 位的 Media Foundation 测试程序，对两个相机的 `ActivateObject` 得到同样的 80040154。“相机+”是 ARM64 的，所以能用。
+- 修复：镜像里加入 `Windows\SysArm32\pntcamera.dll`；有这个文件时，内核把类和 `EnableFrameServerMode` = 0 也写到 `WowAA32Node` 下面。注册表里的路径仍是 `%SystemRoot%\System32\…`，由 wow64.dll 换成 `SysArm32`。
+- 以前的镜像不必重做：构建 APK 时如果有这个组件，就把它放在资源目录 `add/` 里带上；盘上没有时，`Windows.addFiles` 在启动 Windows 之前放上去。用 0.7.1 的镜像试过。
+
+这样预览有了，但**一按快门程序就结束**：32 位的 KERNELBASE.dll 访问违规，它读的是“用户的数字和日期格式”的指针，这个指针是 0。
+
+- 进程刚启动时指针是对的，约 160 ms 后被清零。KERNELBASE.dll 用 `NtNotifyChangeKey` 等待用户设置的变化，指针就在它交给这个调用的状态块后面 8 字节处。32 位程序的状态块只有 8 字节，
+  内核却写了 16 字节：它用 `process().peb32` 判断是不是 32 位程序，而没有人给进程自己设这个值。现在改用 `wow::active()`（`src/nt/keywatch.cpp`）。
+- 所以，凡是用过一次这些格式的 32 位程序，这个指针都是 0（计算器和照片里也看到了）；之后谁再用 OleAut32.dll 把文字转成数字，就会同样结束。【后半句是推断】
+- 测试 `io32` 为此多了两行，用以前的内核运行时结果不对；`camera32` 是新的测试。
+
+系统自带的相机现在能用的（在 VM 里）：预览、用两个相机拍照、切换相机、再次打开。
+
+还不能用的：
+- **录像**：“we weren't able to save the video”，0xA00F425D(0x80004005)。原因很可能是没有麦克风（第 9 节）。【推断】
+- **竖着拿手机拍的照片是横着存的**（1280x720，EXIF 方向 1），按钮上的图标也是横的：相机要问方向传感器手机怎么拿着，没有传感器时就当作横着拿。【原因是推断】“相机+”自己会转正照片。
+
+## 12. 在手机上，系统自带的相机会自己结束（0x505，0.7.5 修复）
+
+有了第 11 节的修复，手机（Galaxy S26，Android 17）能打开相机，但“相机”很快就结束。用户发来的手机日志里有原因：`child … exited with 0x505`。
+0x505 就是 1285，ERROR_DELAY_LOAD_FAILED：程序调用了某个库里的函数，这个库要到调用时才载入，而它不存在。
+
+- 缺的是 **`VideoSinkOTA.dll`**。Media Foundation 的视频渲染器（mfsvr.dll）开始显示预览时，通过 mfpalwp.dll 用到它。【读代码得知；相机启动约 1 秒后载入它，是实测】
+- **我们的镜像里没有这个文件。** `core.toml` 把带它的两个包当作“Miracast 的测试侧”丢掉了：`Microsoft.AVCore.VideoSinkOTA_Internal.guest`（32 位）和
+  `Microsoft.RELEASE_TEST.MSN.MainOS`（64 位）。这个判断是按名字猜的，猜错了。【实测】
+- **为什么 VM 里一直没有出现**：测试盘最初用 `full` 镜像做成，里面有这个文件；后来更新成 `core` 的文件时，原有的文件都留着。所以相机的所有测试，用的都是手机上没有的文件。
+- 在 VM 里用同一个盘实测：没有这两个文件时，相机启动约 1.6 秒后“相机”以 0x505 结束，和手机上一样；有了它们，预览、两个相机拍照、切换都正常。
+  把系统目录里其他只有 `full` 才有的库和程序也删掉之后，结果相同。手机上的结果还不知道。
+- 修复：`core.toml` 保留这个文件。已经装好的 Windows，可以由 APK 带上，做法和第 11 节的组件一样。文件是微软的，所以只有构建时指定了 `-Pw10m.add=目录`
+  （里面是 `Windows/System32/…` 和 `Windows/SysArm32/…`）才会带上；这样的 APK 只供自己的手机用，不给别人。
+- 查过有没有同类问题：`core` 的 System32 和 SysArm32 里，程序导入的、或第一次调用时才载入的库，凡是 `full` 有的，只缺这一个。程序自己按名字载入的库不在其中。【实测】
+- 用同一个渲染器显示视频的 64 位程序，也同样缺这个文件。有没有程序因此结束，没有试过。
+
+**途中还找到并修复了另一个缺陷，它不是原因：**
+
+- “相机”通过 Windows.Devices.Sensors.dll 询问手机怎么拿着，这个库再用 RPC 去问 SensorService，而没有人回答。它接着用了一个从未赋值的上下文句柄：
+  打开 Windows 的调试堆（用 BAADF00D 填充新内存）时，句柄每次都是 BAADF00D，在 32 位的 RPCRT4.dll 里读它就访问违规。平常运行时它是 1、一段旧文字，或某个不引起访问违规的值。【实测】
+- 在 VM 里，“相机”每次都**没有**因此结束，句柄是 BAADF00D 时也一样。【实测】
+- SensorService 没有启动，是我们的镜像造成的。这类服务在有程序请求它的 RPC 接口时启动，这叫触发器，写在 `TriggerInfo\0`、`1`、`2`……下面。镜像构建器只留下类型 6 的触发器，
+  却不改剩下的编号，SensorService 剩下 2 到 6。凡是编号不从 0 开始的服务，Windows 的接口清单（`NetworkServiceTriggers\Triggers`）里都没有它的触发器，
+  看来 services.exe 读到第一个缺少的编号就停止了。【清单是实测，原因是推断】
+- 现在内核在启动 Windows 之前，把 SensorService 的触发器从 0 开始重新编号（`src/registry.cpp` 的 `count_triggers`），已经装好的盘也适用。服务能启动了，访问违规也没有了，
+  句柄填 BAADF00D 时也一样。【实测】
+- **仍然如此**：bssvc、bthserv、EFS、lfsvc、NetSetupSvc、SEMgrSvc 和 wehsvc 有同样的缺口（其中 bthserv 和 NetSetupSvc 本来就禁用）。其余的启动起来会怎样，没有人试过，所以没有动。
+  镜像构建器仍会留下这种缺口。
+
+为了让下一份日志说得更清楚：异常的那几行现在写出是哪个库、由谁调用，最后四条还会在调用列表之后再写一遍，日志页上就能看到。

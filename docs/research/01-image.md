@@ -13,7 +13,7 @@ disassembly or the strings of the system's binaries; [inferred] no direct eviden
 | Purpose | A complete image close to that of a retail phone + command line debugging tools | What is needed to reach Start and the small built-in apps |
 | Packages | 293 / 347 | 256 / 347 |
 | Microsoft's files | 8916, 2934.4 MB | 7537, 1977.9 MB |
-| Our own files | 69 | the same |
+| Our own files | 70 | the same |
 | PE: ARM64 / ARMNT / x86 (resources, winmd) | 2560 / 1674 / 1283 | 2297 / 1663 / 1101 |
 | SOFTWARE (keys / values / size) | 105902 / 179683 / 32.6 MB | 105744 / 179217 / 32.6 MB |
 | SYSTEM (keys / values / size) | 11626 / 30829 / 4.7 MB | 6062 / 21213 / 3.3 MB |
@@ -48,13 +48,14 @@ the licence files that Microsoft ships with the apps are kept as they are, ident
 `Programs\CommonFiles\Xaps`. core and full both pass [measured].
 The tool cannot read two hives in an old format (`settings.dat`, `BCD-Template`); `verify` lists them.
 
-**Our own files**: files that do not come from Microsoft are written in `[[ours]]` in the profile. 0.7 has 21 of them, and another
-48 belong to our apps (`own-apps.toml`). 0.6 had only 18: no `pntcamera.dll`, `pntspeaker.dll` or `setup.exe`.
+**Our own files**: files that do not come from Microsoft are written in `[[ours]]` in the profile. 0.7.5 has 22 of them, and another
+48 belong to our apps (`own-apps.toml`). 0.7 had 21: no 32-bit `pntcamera.dll`. 0.6 had 18: no `pntcamera.dll`, `pntspeaker.dll` or `setup.exe`.
 
 | File | Purpose | Run before the build |
 |---|---|---|
 | `Windows\System32\pntd3d.dll` | The Direct3D 11 driver for the phone's graphics processor, see 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`; build it under exactly this file name, because the name is written into the file |
-| `Windows\System32\pntcamera.dll` | The phone's camera, as a media source of Media Foundation, see 09. The 32-bit copy has not been run yet and is left out for now | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`; the name of the output file is written into the file, so another name gives another hash |
+| `Windows\System32\pntcamera.dll` | The phone's camera, as a media source of Media Foundation, see 09 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`; the name of the output file is written into the file, so another name gives another hash |
+| `Windows\SysArm32\pntcamera.dll` | The same for 32-bit programs, Windows' own Camera among them, see 09, section 11 | `bash kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm` |
 | `Windows\System32\pntspeaker.dll` | Sound output, see "Sound needs only one file" below | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |
 | `Programs\W10M\setup.exe` | The service W10MApps, see 11 | `apps/build.py setup` |
 | 17 DLLs in `Windows\SysArm32\forwarders` | Forwarding files for 32-bit programs, `kernel32.dll` and others, see 04, section 12.4 | `bash kernel/driver/forwarders/build.sh work/build/driver/forwarders` |
@@ -264,8 +265,9 @@ core also removes:
 | Telemetry | 2.7 |
 
 - For how services start see section 7.
-- [measured] What core drops breaks no import: the missing DLLs are a subset of those missing in full. This was not verified by
-  actually starting it, and DLLs loaded dynamically by name were not checked.
+- [measured] What core drops breaks no import: the missing DLLs are a subset of those missing in full. DLLs loaded only at the first
+  call were not checked at first, and one was missing up to 0.7.5: `VideoSinkOTA.dll`, for which Windows' own Camera ended (09,
+  section 12). It is kept now, and it was the only one. DLLs that a program loads by a name of its own were not checked.
 - What could still be cut (not dropped, risky): Cortana 90 MB (used by the search key and reminders), SysArm32 582 MB (ARM32 apps
   need it; it could be unpacked on demand), fonts 97 MB.
 

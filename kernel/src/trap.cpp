@@ -356,9 +356,13 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
             }
             rec.ExceptionInformation[0] = kind;
             rec.ExceptionInformation[1] = addr;
-            if (g_verbose >= 1)
-                logf("[exception] access violation (%s %llx) at pc=%llx", kind == 1 ? "write" : kind == 8 ? "execute" : "read",
-                     (unsigned long long)addr, (unsigned long long)pc);
+            if (g_verbose >= 1) {
+                char line[80];
+                std::snprintf(line, sizeof line, "access violation (%s %llx) at pc=%llx", kind == 1 ? "write" : kind == 8 ? "execute" : "read",
+                              (unsigned long long)addr, (unsigned long long)pc);
+                if (wow::active()) logf("[exception] %s", line);  // in translated code: engine.cpp says where
+                else log_exception(line + place_of(pc));
+            }
             // A call through a null pointer: who called is known only now, a program that catches it ends elsewhere.
             if (g_verbose >= 2 || pc < 0x10000) dump_state(uc, addr);
             break;

@@ -1885,6 +1885,36 @@ static void check_index() {
     change_places();
 }
 
+// services.exe reads a service's triggers as TriggerInfo\\0, 1, 2 ... and stops at the first number that is not there. The image is
+// made without most kinds of triggers (docs/research/01-image.md), and those that stay keep their numbers: a service that lost its
+// first one has none left. This gives them the numbers from 0 on.
+// SensorService is one of those. Nobody answered Windows.Devices.Sensors.dll then when it asked how the phone is held, and it went
+// on with a handle that it had never set (docs/research/09-camera.md, section 12).
+static void count_triggers(const std::u16string& service) {
+    std::shared_ptr<RegNode> info;
+    if (!nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\" + service + u"\\TriggerInfo", false, info))) return;
+    RegistryLock lock;
+    reg_load(*info);
+    std::map<u32, std::shared_ptr<RegNode>> by_number;
+    for (const auto& k : info->kids) {
+        if (k->deleted) continue;
+        u32 n = 0;
+        for (const char16_t d : k->name) {
+            if (d < u'0' || d > u'9' || n > 9999) return;  // not what we know
+            n = n * 10 + (d - u'0');
+        }
+        by_number[n] = k;
+    }
+    u32 next = 0;
+    for (const auto& [n, k] : by_number) {
+        if (n != next && !nt_success(reg_rename(*k, widen(std::to_string(next))))) {
+            PN_INFO("[registry] trigger %u of %s cannot become number %u", n, narrow(service).c_str(), next);
+            return;
+        }
+        ++next;
+    }
+}
+
 void registry_init(const std::string& root) {
     std::lock_guard lk(registry_mutex());
     const u64 begin = system_time_100ns();
@@ -1926,6 +1956,7 @@ void registry_init(const std::string& root) {
     }
     sh.lock.unlock();
     if (first) camera_registry();  // what is as it has to be stays as it is
+    if (first) count_triggers(u"SensorService");
     g_set_up = cfg + "POCKETNT.SETUP";
     if (first && g_seen && access(g_set_up.c_str(), F_OK) != 0)
         PN_INFO("[registry] this drive was started before, but its first start did not finish: a phone may lack its apps");

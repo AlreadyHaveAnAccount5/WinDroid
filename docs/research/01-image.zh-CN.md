@@ -12,7 +12,7 @@
 | 用途 | 接近零售机的完整镜像 + 命令行调试工具 | 到达 Start 和小型内置应用所需 |
 | 包 | 293 / 347 | 256 / 347 |
 | 微软的文件 | 8916 个，2934.4 MB | 7537 个，1977.9 MB |
-| 我们自己的文件 | 69 个 | 相同 |
+| 我们自己的文件 | 70 个 | 相同 |
 | PE：ARM64 / ARMNT / x86（资源、winmd） | 2560 / 1674 / 1283 | 2297 / 1663 / 1101 |
 | SOFTWARE（键 / 值 / 大小） | 105902 / 179683 / 32.6 MB | 105744 / 179217 / 32.6 MB |
 | SYSTEM（键 / 值 / 大小） | 11626 / 30829 / 4.7 MB | 6062 / 21213 / 3.3 MB |
@@ -40,12 +40,13 @@ crates/w10m-image/target/release/w10m-image build --profile crates/w10m-image/pr
 微软随应用带来的许可证文件原样保留，与 `Programs\CommonFiles\Xaps` 里的原件相同。core 和 full 都通过【实测】。
 两个旧格式的 hive（`settings.dat`、`BCD-Template`）工具读不了，`verify` 会列出它们。
 
-**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，0.7 有 21 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
+**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，0.7.5 有 22 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.7 有 21 个：没有 32 位的 `pntcamera.dll`。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
 
 | 文件 | 用途 | 构建前先运行 |
 |---|---|---|
 | `Windows\System32\pntd3d.dll` | 手机显卡的 Direct3D 11 驱动，见 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`；构建时就要用这个文件名，因为它写在文件里 |
-| `Windows\System32\pntcamera.dll` | 手机的相机，作为 Media Foundation 的媒体源，见 09。32 位的一份还没有运行过，暂不放入 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`；输出的文件名写在文件里，换了名字散列就不同 |
+| `Windows\System32\pntcamera.dll` | 手机的相机，作为 Media Foundation 的媒体源，见 09 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`；输出的文件名写在文件里，换了名字散列就不同 |
+| `Windows\SysArm32\pntcamera.dll` | 同上，给 32 位程序，包括系统自带的相机，见 09 第 11 节 | `bash kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm` |
 | `Windows\System32\pntspeaker.dll` | 声音输出，见下面“声音只需要一个文件” | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |
 | `Programs\W10M\setup.exe` | 服务 W10MApps，见 11 | `apps/build.py setup` |
 | `Windows\SysArm32\forwarders` 里的 17 个 DLL | 给 32 位程序的 `kernel32.dll` 等转发文件，见 04 第 12.4 节 | `bash kernel/driver/forwarders/build.sh work/build/driver/forwarders` |
@@ -182,7 +183,7 @@ core 再去掉：
 | 遥测 | 2.7 |
 
 - 服务的启动方式见第 7 节。
-- 【实测】core 的丢弃没有让任何导入失效：缺失的 DLL 是 full 缺失集合的子集。没有实际启动验证，也没有检查按名称动态加载的 DLL。
+- 【实测】core 的丢弃没有让任何导入失效：缺失的 DLL 是 full 缺失集合的子集。第一次调用时才载入的 DLL 起初没有查，结果到 0.7.5 为止缺了一个：`VideoSinkOTA.dll`，系统自带的相机因此结束（09 第 12 节）。现在保留它，同类的只有这一个。程序自己按名字载入的 DLL 没有查。
 - 还能继续压的部分（未丢，有风险）：Cortana 90 MB（搜索键和提醒用）、SysArm32 582 MB（ARM32 应用必需，可以按需解压）、字体 97 MB。
 
 ## 5. 注册表

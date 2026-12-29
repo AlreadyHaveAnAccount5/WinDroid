@@ -8,7 +8,7 @@ plugins {
 val top: File = rootDir.parentFile
 providers.gradleProperty("w10m.build").orNull?.let { layout.buildDirectory = top.resolve(it) }
 
-val appVersion = "0.7.5"
+val appVersion = "0.7.6"
 // GitHub Release hosting the matching windows.w10p image for this APK.
 // Bump w10m.imageTag (or the default below) when a release ships a new windows.w10p;
 // keep it pinned to the previous tag for APK/kernel-only hotfixes so users do not re-download unchanged images.
@@ -27,7 +27,7 @@ android {
         minSdk = 31
         // Not 28, which would allow execve() and execmod for files of the app: see docs/research/05-app-packaging.md.
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = appVersion
         buildConfigField("String", "IMAGE_REPO", "\"$imageRepo\"")
         buildConfigField("String", "IMAGE_TAG", "\"$imageTag\"")
@@ -103,6 +103,11 @@ abstract class Executables : DefaultTask() {
 /** The packed Windows files as an asset, or none. */
 abstract class Image : DefaultTask() {
     @get:InputFile @get:Optional @get:PathSensitive(PathSensitivity.NONE) abstract val pack: RegularFileProperty
+    /** Our camera component for 32-bit programs, for a Windows whose image does not have it yet (Windows.addFiles), or none. */
+    @get:InputFile @get:Optional @get:PathSensitive(PathSensitivity.NONE) abstract val camera: RegularFileProperty
+    /** Files of Windows for the same purpose, or none. */
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val more: ConfigurableFileCollection
+    @get:Internal abstract val moreFrom: DirectoryProperty
     @get:OutputDirectory abstract val out: DirectoryProperty
     /**
      * Updating an APK in place leaves a hole as large as the old pack, and with what was in it: with these gone it is
@@ -116,6 +121,11 @@ abstract class Image : DefaultTask() {
         val to = out.get().file("windows.w10p").asFile
         to.delete()
         pack.orNull?.asFile?.copyTo(to)
+        val add = out.get().dir("add").asFile
+        add.deleteRecursively()
+        out.get().file("pntcamera32").asFile.delete() // where earlier builds put it
+        camera.orNull?.asFile?.copyTo(File(add, "Windows/SysArm32/pntcamera.dll"), overwrite = true)
+        moreFrom.orNull?.asFile?.let { from -> more.files.filter { it.isFile }.forEach { it.copyTo(File(add, it.relativeTo(from).path), overwrite = true) } }
     }
 }
 
@@ -165,6 +175,15 @@ val without = tasks.register<Without>("without") {
 }
 val image = tasks.register<Image>("image") {
     if (packFile != null) pack = packFile else dependsOn(without)
+    // Made by kernel/driver/camera/build.sh, which needs an image: an APK built without one does not have it.
+    top.resolve("work/build/driver/camera/arm/pntcamera.dll").takeIf { it.isFile }?.let { camera = it }
+    // These are Microsoft's, so only an APK for one's own phone may have them, and only when the build is told to.
+    providers.gradleProperty("w10m.add").orNull?.takeIf { it.isNotEmpty() }?.let {
+        val from = top.resolve(it)
+        require(from.isDirectory) { "there is no directory $from (w10m.add)" }
+        moreFrom = from
+        more.from(fileTree(from) { include("Windows/**") })
+    }
     apks = listOf("outputs/apk", "intermediates/incremental/packageDebug", "intermediates/incremental/packageRelease").map { layout.buildDirectory.get().file(it).asFile }
 }
 

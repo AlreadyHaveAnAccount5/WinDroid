@@ -33,6 +33,7 @@ powernotif
 ProfSvc
 RpcEptMapper
 RpcSs
+SensorService
 StateRepository
 StorageSvc
 SystemEventsBroker
@@ -46,7 +47,7 @@ UserManager
 WininetCacheSvc
 WpnUserService
 --- automatic services that do not run
---- 46 running, 0 automatic ones not
+--- 47 running, 0 automatic ones not
 Global\LSA_SUBSYSTEM_INITIALIZED: set
 Global\SC_AutoStartPhase1Done: set
 Global\SC_AutoStartComplete: set

@@ -265,6 +265,42 @@ static void write_base(u8* image, const ImageInfo& img, u64 base) {
     std::memcpy(oh + 0x1C, &low, 4);
 }
 
+// Office Mobile 17.7668 ships an identical Mso98Imm.dll across Word, Excel, PowerPoint and OneNote whose embedded offline
+// fallback tokens and self-signed signing certificate all expired on 2020-01-01, causing LicExitOfficeProcess to fail-fast
+// with 0xC0000602. Also make Mso98Imm's local IsPPIDevice() thunk return 1 so LIC::LaunchCatalyst selects and accepts the
+// embedded walk-up editing token (6d9bee48) offline without requiring Microsoft's retired sign-in servers, while keeping
+// normal Windows Mobile phone UI everywhere outside licensing.
+static void patch_office_licensing(const Section& sec, u8* image) {
+    const ImageInfo& img = sec.img;
+    if (!img.arm32 || img.file_size != 2248720 || img.image_base != 0x10000000) return;
+    const auto slash = sec.host_path.find_last_of('/');
+    const char* name = slash == std::string::npos ? sec.host_path.c_str() : sec.host_path.c_str() + slash + 1;
+    if (strcasecmp(name, "Mso98Imm.dll") != 0) return;
+
+    // 1. Token::ValidateData (RVA 0x03D448): ble +0x14 (0a dd) -> b +0x14 (0a e0)
+    static constexpr u8 kTokenCtx[] = {0x00, 0x28, 0x4f, 0xf4, 0xc3, 0x61, 0x02, 0x93, 0x18, 0x4b, 0x03, 0x93, 0x0a, 0xdd};
+    // 2. Cert::ValidateExpiry (RVA 0x047D16): bgt +0x22 (11 dc) -> nop (00 bf)
+    static constexpr u8 kCertCtx[] = {0x17, 0xf1, 0x20, 0x01, 0x17, 0xf1, 0x28, 0x00, 0xae, 0xf0, 0x62, 0xfd, 0x00, 0x28, 0x11, 0xdc};
+    // 3. Mso20Imm!#1261 (IsPPIDevice) import thunk (RVA 0x0F6D00): ldr.w pc, [r12] at +8 (dc f8 00 f0)
+    //    Called after relocate() so the THUMB_MOV32 relocation on +0..+7 has already run.
+    static constexpr u8 kPpiLdr[] = {0xdc, 0xf8, 0x00, 0xf0};
+
+    if (0x03D44A <= img.size_of_image && std::memcmp(image + 0x03D43C, kTokenCtx, sizeof kTokenCtx) == 0 &&
+        0x047D18 <= img.size_of_image && std::memcmp(image + 0x047D08, kCertCtx, sizeof kCertCtx) == 0) {
+        image[0x03D449] = 0xE0;  // ble -> b
+        image[0x047D16] = 0x00;  // bgt -> nop
+        image[0x047D17] = 0xBF;
+        if (0x0F6D0C <= img.size_of_image && std::memcmp(image + 0x0F6D08, kPpiLdr, sizeof kPpiLdr) == 0) {
+            // movs r0, #1; bx lr
+            image[0x0F6D00] = 0x01;
+            image[0x0F6D01] = 0x20;
+            image[0x0F6D02] = 0x70;
+            image[0x0F6D03] = 0x47;
+        }
+        PN_INFO("[image] patched expired 2020-01-01 offline licensing checks in Mso98Imm.dll");
+    }
+}
+
 // The image as it is in memory when it is at `base`, into writable zeros.
 static bool lay_out(const Section& sec, u8* image, u64 base) {
     const ImageInfo& img = sec.img;
@@ -279,6 +315,7 @@ static bool lay_out(const Section& sec, u8* image, u64 base) {
         relocate(image, img, base - img.image_base, [](u32) {});
         write_base(image, img, base);
     }
+    patch_office_licensing(sec, image);
     return true;
 }
 

@@ -580,8 +580,15 @@ NTSYS(NtRaiseException) {
         exit_process(rec.ExceptionCode);
     }
     if (!load_context(c, ctx)) return st::SUCCESS;
-    if (g_verbose >= 1)
-        logf("[exception] raised %08x at %llx", rec.ExceptionCode, (unsigned long long)rec.ExceptionAddress);
+    if (g_verbose >= 1) {
+        char b[24];
+        std::snprintf(b, sizeof b, "raised %08x", rec.ExceptionCode);
+        std::string line = b;
+        for (u32 i = 0; i < std::min(rec.NumberParameters, 4u); ++i) std::snprintf(b, sizeof b, " %llx", (unsigned long long)rec.ExceptionInformation[i]), line += b;
+        std::string from = wow::active() ? wow::callers() : std::string();
+        if (from.empty()) from = callers_of(*c.uc);
+        log_exception(line + " at" + place_of(rec.ExceptionAddress) + ", called from" + from);
+    }
     raise_exception(c.uc, rec);
     return st::SUCCESS;
 }

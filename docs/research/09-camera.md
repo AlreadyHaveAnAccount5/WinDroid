@@ -35,7 +35,7 @@ Camera2 (the Android app's process) → shared memory (4 slots, NV12) → \Devic
 | Android app | `Camera.kt`, crate `w10m-camera` | Lists the cameras; opens and closes them as the kernel asks; converts YUV to NV12 in the limited range of BT.601 and puts it into shared memory; asks for the CAMERA permission when it is needed for the first time |
 | Shared memory | `driver/common/camera.hpp` | 4 slots of 4 MB each; woken by futex; the Windows side can only read, and `VirtualProtect` cannot make it writable either; only programs that have consent map it; when the stream ends the memory is given back to the system, and no picture remains |
 | Kernel | `src/nt/camera.cpp` | The device `\\.\PntCamera`; only one stream at a time; permissions; announces two device interfaces (KSCATEGORY_VIDEO_CAMERA) |
-| Media source | `driver/camera/main.cpp` | About 16 KB, ARM64. A copy for ARM32 can be built too, but **has not been run** |
+| Media source | `driver/camera/main.cpp` | About 16 KB, for ARM64, and since 0.7.5 also for ARM32 programs, in `SysArm32`; section 11 |
 
 Converting one 1920x1440 picture takes 150-194 µs on the Mac. The average latency for reading a picture is 1-9 ms (from Android's
 timestamp until the program has it). [measured]
@@ -166,8 +166,8 @@ and the app got 800706BA. Now it returns INVALID_PARAMETER (`src/nt/pnp.cpp`), a
 |---|---|
 | Real phone | The results in sections 1 to 8 all come from the virtual machine |
 | Default settings of MediaCapture | The default is sound and pictures; without a microphone device it fails, and `StreamingCaptureMode.Video` has to be written explicitly. To be looked at again when the sound part has a microphone |
-| ARM32 apps | The DLL can be built, it has not been run |
-| CameraCaptureUI, using MFCaptureEngine directly | Not tried |
+| Which way the phone is held | Windows gets no orientation sensor, see the end of section 11 |
+| CameraCaptureUI | Not tried. (MFCaptureEngine works: Windows' own Camera takes its photos with it) |
 | Video recording, full-size photos, a fixed 30 pictures | Later |
 | One irregularity of the test package | After a direct use of Media Foundation had failed, the test package went to the background and was ended by the system 5 seconds later (it did not complete its suspension in time). When left after a preview, it was suspended normally. [inferred] The test package itself did not clean up; this was not cleared up |
 
@@ -217,3 +217,80 @@ The repair:
 - `Camera.kt`: at the moment when Android's camera service restarts, `openCamera` throws IllegalArgumentException, and the whole
   Android app exited; now it tries again a little later, as with other failures.
 - To reproduce it: delete the two registrations above and the value `SGCH`, then open "Camera+".
+
+## 11. 80040154 in Windows' own Camera (repaired in 0.7.5)
+
+On a real phone (Galaxy S26, Android 17) Windows' own Camera shows "Can't start your camera", 0xA00F4246(0x80040154). Again neither
+the phone nor Android has anything to do with it. Measured in the virtual machine on 2026-12-28, except where noted. On that phone the
+message went away with it, the camera was opened, and the program ended soon after for another reason (section 12).
+
+- 0x80040154 is "class not registered". `Microsoft.CameraApp.WP.exe` (2017.125.41.0) is an **ARM32** program, so the media source is
+  loaded into a 32-bit process. We had it only for ARM64, and had registered it only in the 64-bit part of the registry. A 32-bit
+  test program for Media Foundation got the same 80040154 from `ActivateObject` for both cameras. "Camera+" is ARM64 and works.
+- The repair: the image has `Windows\SysArm32\pntcamera.dll`, and the kernel, where that file is there, writes the class and
+  `EnableFrameServerMode` = 0 also below `WowAA32Node`. The path in the registry stays `%SystemRoot%\System32\...`; wow64.dll makes
+  `SysArm32` of it.
+- An image from before that need not be made again: an APK that was built where the component is at hand carries it as an asset below
+  `add/`, and `Windows.addFiles` puts it on a drive that lacks it before Windows starts. Tried with the image of 0.7.1.
+
+With that the preview came, and **the shutter ended the program**: an access violation in the 32-bit KERNELBASE.dll, which read
+its pointer to the user's number and date formats, and the pointer was 0.
+
+- It was right when the process started, and was cleared about 160 ms later. The pointer is 8 bytes behind the status block that
+  KERNELBASE.dll gives to `NtNotifyChangeKey`, to hear of changes of the user's settings. A 32-bit program's block has 8 bytes.
+  The kernel wrote 16, because it asked `process().peb32` whether the program is a 32-bit one, and nobody sets that for the
+  process itself. Now it asks `wow::active()` (`src/nt/keywatch.cpp`).
+- So the pointer was 0 in every 32-bit program that had asked for these formats once (seen in Calculator and Photos, too), and
+  whichever then turned a text into a number with OleAut32.dll would have ended in the same way. [the last part inferred]
+- The test `io32` has two lines for it, which are wrong with the kernel before; `camera32` is new.
+
+What works now in Windows' Camera, in the virtual machine: preview, photos with both cameras, switching between them, opening it again.
+
+What does not:
+- **Video**: "we weren't able to save the video", 0xA00F425D(0x80004005). The likely reason is that there is no microphone (section 9).
+  [inferred]
+- **A photo taken with the phone upright is stored lying on its side** (1280x720, EXIF orientation 1), and the signs on the buttons
+  lie on their side, too: Camera asks an orientation sensor how the phone is held, there is none, and it takes the phone for one
+  that is held sideways. [the reason inferred] "Camera+" turns its photos itself.
+
+## 12. Windows' own Camera ended by itself on the phone (0x505, repaired in 0.7.5)
+
+With the repair of section 11 the phone (Galaxy S26, Android 17) opened its camera, and Camera ended shortly after. The phone's log, which
+the user sent, has the reason: `child ... exited with 0x505`. That is 1285, ERROR_DELAY_LOAD_FAILED: a program called a function of a library
+that Windows loads only at that moment, and the library was not there.
+
+- The library is **`VideoSinkOTA.dll`**. Media Foundation's video renderer (mfsvr.dll) reaches it through mfpalwp.dll when it
+  starts to show the preview. [read in the code; that it is loaded about 1 s after the camera starts is measured]
+- **Our image did not have it.** `core.toml` dropped the two packages that have nothing else of use in them,
+  `Microsoft.AVCore.VideoSinkOTA_Internal.guest` (32-bit) and `Microsoft.RELEASE_TEST.MSN.MainOS` (64-bit), as "test side of
+  Miracast". That was a guess from the names, and wrong. [measured]
+- **Why the virtual machine never showed it**: its test drive was made from the `full` image, which has the file, and was brought to the
+  files of `core` later without losing what it had. So all tests of Camera ran with a file that no phone had.
+- Measured in the virtual machine, always on the same drive: without the two files Camera ends with 0x505 about 1.6 s after the camera
+  has started, as on the phone; with them preview, photos with both cameras and switching work. The same on that drive after all other
+  libraries and programs that only `full` has were removed from the system folders, too. The result on the phone itself is not known yet.
+- The repair: `core.toml` keeps the file. For a Windows that is installed already, an APK can carry it like the component of section 11. The
+  file is Microsoft's, so a build takes it only when it is told to, `-Pw10m.add=DIRECTORY` (with `Windows/System32/...` and
+  `Windows/SysArm32/...` in it), and such an APK is for one's own phone and not for others.
+- Looked for more of the kind: of all libraries that a program in System32 or SysArm32 of `core` imports or loads at the first call, and
+  that `full` has, this was the only one missing. Libraries that a program loads by a name of its own are not covered. [measured]
+- 64-bit programs that show a video through the same renderer lacked the file in the same way. Whether one ended because of it was not tried.
+
+**Another defect was found on the way, and repaired. It was not the cause:**
+
+- Camera asks Windows.Devices.Sensors.dll how the phone is held. That library asks SensorService by RPC, and nobody answered. It went on
+  with a context handle that it never sets otherwise: with Windows' debug heap, which fills new memory with BAADF00D, the handle was
+  BAADF00D each time, and reading it an access violation in the 32-bit RPCRT4.dll. In normal runs it was 1, or a piece of old text, or something
+  that caused no access violation. [measured]
+- Camera **survived** that every time in the virtual machine, with BAADF00D, too. [measured]
+- SensorService did not start because of our image. Such a service is started when a program asks for its RPC interface; that is a trigger,
+  `TriggerInfo\0`, `1`, `2` ... The image builder takes away all triggers but those of type 6 and leaves the others their numbers.
+  SensorService kept 2 to 6. Windows' list of interfaces (`NetworkServiceTriggers\Triggers`) had no trigger of any service whose numbers
+  do not begin with 0, so services.exe seems to stop at the first number that is missing. [the list is measured, the reason inferred]
+- Now the kernel gives SensorService's triggers the numbers from 0 on before Windows starts (`count_triggers`, `src/registry.cpp`), also
+  on a drive that is installed already. The service starts, and the access violation is gone, with BAADF00D, too. [measured]
+- **Still so**: bssvc, bthserv, EFS, lfsvc, NetSetupSvc, SEMgrSvc and wehsvc have the same gap (bthserv and NetSetupSvc are disabled
+  anyway). Nobody has tried what happens when the others start, so they are left alone. The image builder still makes the gap.
+
+So that the next log says more: the lines about an exception name the library and the callers now, and the last four are written once more
+behind the list of calls, where the log page shows them.

@@ -1,11 +1,12 @@
 # Known issues
 
-State of 0.7.4. "Tested" means virtual machines with Android 12 and 16 unless a phone is named.
+State of 0.7.6. "Tested" means virtual machines with Android 12 and 16 unless a phone is named.
 
 ## Will not work
 
 - **Online services of Microsoft** that have been shut down for this Windows (including Microsoft Store downloads and sign-in;
-  all 28 preinstalled Store apps open locally as of 0.7.4, though features requiring retired online endpoints will not connect).
+  all 28 preinstalled Store apps open locally, and Word, Excel, and PowerPoint create and edit local documents offline as of 0.7.6,
+  while OneNote and features requiring retired online endpoints still ask for sign-in and will not connect).
 - **Phones with memory pages of 16 KB.** Windows' programs are made for pages of 4 KB.
 - **Telephony, SMS, Bluetooth, NFC**: not goals (Phone opens with a virtual no-SIM line).
 
@@ -23,8 +24,10 @@ State of 0.7.4. "Tested" means virtual machines with Android 12 and 16 unless a 
 
 - **Sound** starts with the second start of Windows; the app says so after the first setup. There is no recording.
 - **Wi-Fi**: Windows uses the phone's connection. Its Wi-Fi page is empty, and networks are chosen in Android.
-- **Camera**: Camera+ takes pictures; there is no video. Windows' privacy switch for the camera stops ordinary apps, not ones
-  that try to get around it.
+- **Camera**: Camera+ takes pictures. Windows' own Camera does so in virtual machines; on a Galaxy S26 it ended by itself, for a file that
+  images up to 0.7.5 lack, and the repair has not been confirmed there yet. There is no video. Windows' own stores a photo taken with the
+  phone upright lying on its side, as Windows does not learn how the phone is held; Camera+ turns it. Windows' privacy switch for the camera stops
+  ordinary apps, not ones that try to get around it.
 - **The GPU draws Start only if you turn it on** (page *Log* of the app), and has never been tried on a phone.
 - **ARM32 programs** start slower than ARM64 ones (3.9 s against 1.1 s for the same small app) and take about three times the memory.
 - **A setup that was cut off** is put back or completed at the next start. Afterwards two or three old link types

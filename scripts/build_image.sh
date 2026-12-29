@@ -31,12 +31,13 @@ fi
 export ROOT="$W/$tree"
 
 echo "[image] this project's programs for Windows"
-mkdir -p work/build/driver/camera work/build/driver/forwarders work/build/kernel-snd
+mkdir -p work/build/driver/camera/arm work/build/driver/forwarders work/build/kernel-snd
 kernel/driver/umd/build.sh work/build/driver/pntd3d.dll & a=$!
 kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll & b=$!
 kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll & c=$!
 kernel/driver/forwarders/build.sh work/build/driver/forwarders & d=$!
-wait $a; wait $b; wait $c; wait $d
+kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm & e=$!
+wait $a; wait $b; wait $c; wait $d; wait $e
 python3 apps/build.py
 python3 apps/image.py --browser
 

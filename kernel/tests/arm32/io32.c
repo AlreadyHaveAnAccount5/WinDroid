@@ -10,6 +10,7 @@ IMPORT int ReadFileEx(HANDLE, void*, u32, Overlapped*, void (*)(u32, u32, Overla
 IMPORT int GetOverlappedResult(HANDLE, Overlapped*, u32*, int);
 IMPORT int CancelIoEx(HANDLE, Overlapped*);
 IMPORT int LockFileEx(HANDLE, u32, u32, u32, u32, Overlapped*);
+IMPORT int UnlockFileEx(HANDLE, u32, u32, u32, Overlapped*);
 IMPORT int ReadDirectoryChangesW(HANDLE, void*, u32, int, u32, u32*, Overlapped*, void*);
 IMPORT int CreateDirectoryW(const u16*, void*);
 IMPORT int RemoveDirectoryW(const u16*);
@@ -25,6 +26,11 @@ IMPORT u32 WaitForMultipleObjectsEx(u32, const HANDLE*, int, u32, int);
 IMPORT u32 SleepEx(u32, int);
 IMPORT void Sleep(u32);
 IMPORT int WaitOnAddress(volatile void*, void*, u32, u32);
+IMPORT i32 RegCreateKeyExW(HANDLE, const u16*, u32, u16*, u32, u32, void*, HANDLE*, u32*);
+IMPORT i32 RegSetValueExW(HANDLE, const u16*, u32, u32, const void*, u32);
+IMPORT i32 RegDeleteKeyExW(HANDLE, const u16*, u32, u32);
+IMPORT i32 RegCloseKey(HANDLE);
+IMPORT i32 NtNotifyChangeKey(HANDLE, HANDLE, void*, void*, void*, u32, u8, void*, u32, u8);
 
 enum { OVERLAPPED = 0x40000000, PENDING = 997, KEY = 0x1234 };
 static HANDLE g_server, g_client;
@@ -131,6 +137,29 @@ void start(void) {
     reset(&o, e);
     ok = LockFileEx(f, 3, 0, 10, 0, &o);
     say("locked: %d, status %x\n", ok, o.internal);
+    HANDLE f2 = CreateFileW(L"C:\\t\\io32.dir\\new.txt", 0xC0000000, 7, 0, 3, OVERLAPPED, 0);
+    // Distinct high-64-bit byte-range locks (Office ByteStorageOnFS pattern) must not collide.
+    reset(&o, e); o.offset = 0xFFFFEFFCu; o.offset_high = 0xFFFFFFFFu;
+    int h1 = LockFileEx(f, 3, 0, 0x1000, 0, &o);       // [EFFC, FFFB]
+    reset(&o, e); o.offset = 0xFFFFEFFBu; o.offset_high = 0xFFFFFFFFu;
+    int h2 = LockFileEx(f2, 3, 0, 1, 0, &o);           // EFFB (just below)
+    reset(&o, e); o.offset = 0xFFFFFFFCu; o.offset_high = 0xFFFFFFFFu;
+    int h3 = LockFileEx(f, 3, 0, 1, 0, &o);            // FFFC (just above)
+    reset(&o, e); o.offset = 0xFFFFFFFDu; o.offset_high = 0xFFFFFFFFu;
+    int h4 = LockFileEx(f2, 3, 0, 1, 0, &o);           // FFFD
+    reset(&o, e); o.offset = 0xFFFFFFFBu; o.offset_high = 0xFFFFFFFFu;
+    int clash = LockFileEx(f2, 3, 0, 1, 0, &o);        // FFFB (last byte of h1)
+    u32 clash_err = clash ? 0 : GetLastError();
+    reset(&o, e); o.offset = 0xFFFFEFFCu; o.offset_high = 0xFFFFFFFFu;
+    int unl = UnlockFileEx(f, 0, 0x1000, 0, &o);
+    reset(&o, e); o.offset = 0xFFFFFFFBu; o.offset_high = 0xFFFFFFFFu;
+    int after = LockFileEx(f2, 3, 0, 1, 0, &o);        // FFFB now free
+    reset(&o, e); o.offset = 0xFFFFFFFCu; o.offset_high = 0xFFFFFFFFu;
+    int still = LockFileEx(f2, 3, 0, 1, 0, &o);        // FFFC still held by f
+    u32 still_err = still ? 0 : GetLastError();
+    say("high locks: %d %d %d %d; clash %d (%d); unlock %d then %d; other held %d (%d)\n",
+        h1, h2, h3, h4, clash, clash_err, unl, after, still, still_err);
+    CloseHandle(f2);
     reset(&o, e);
     ok = WriteFile(f, "on the disk", 11, 0, &o);
     say("written to the disk: %d, status %x, %d bytes\n", ok, o.internal, o.high);
@@ -142,5 +171,19 @@ void start(void) {
     say("directory closed: %d, wait %x, status %x\n", ok, r, o.internal);
     DeleteFileW(L"C:\\t\\io32.dir\\new.txt");
     RemoveDirectoryW(L"C:\\t\\io32.dir");
+
+    // For a key, wow64.dll passes on the address of the program's own block, which has eight bytes. What is behind it is something
+    // else: in KERNELBASE.dll the pointer to the user's number and date formats.
+    HANDLE k = 0;
+    struct { u32 status, information, behind[2]; } b = {1, 1, {0x11111111, 0x22222222}};
+    RegCreateKeyExW((HANDLE)0x80000001, L"io32", 0, 0, 1 /*REG_OPTION_VOLATILE*/, 0x20013 /*read, set values*/, 0, &k, 0);
+    reset(&o, e);
+    r = NtNotifyChangeKey(k, e, 0, 0, &b, 4 /*values*/, 0, 0, 0, 1);
+    say("waiting for a key: %x, status %x, behind it %x %x\n", r, b.status, b.behind[0], b.behind[1]);
+    RegSetValueExW(k, L"value", 0, 4, &done, 4);
+    r = WaitForSingleObject(e, 5000);
+    say("the key has changed: wait %x, status %x, behind it %x %x\n", r, b.status, b.behind[0], b.behind[1]);
+    RegCloseKey(k);
+    RegDeleteKeyExW((HANDLE)0x80000001, L"io32", 0, 0);
     ExitProcess(0);
 }

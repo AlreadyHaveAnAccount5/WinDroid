@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "../boot.hpp"
+#include "../debug.hpp"
 #include "../fs.hpp"
 #include "../hostinfo.hpp"
 #include "../ke.hpp"
@@ -905,6 +906,7 @@ NTSYS(NtRaiseHardError) {
         }
         logf("  returned from:%s", old.c_str());
         log_recent_syscalls(400);
+        log_exceptions();
     }
     if (c.arg(5)) *gp<u32>(c.arg(5)) = 1;  // OptionOk... ResponseReturnToCaller
     return st::SUCCESS;

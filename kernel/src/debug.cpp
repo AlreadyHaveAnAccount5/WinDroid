@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -234,20 +235,39 @@ bool debug_breakpoint(ucontext_t* uc) {
     return true;
 }
 
+std::string place_of(u64 at) {
+    auto& as = AddressSpace::get();
+    const auto file = as.section_at(at);
+    MemInfo mi{};
+    const bool known = file && as.query(at, mi);
+    char b[24];
+    std::snprintf(b, sizeof b, known ? "+%llx" : "%llx", (unsigned long long)(known ? at - mi.AllocationBase : at));
+    return ' ' + (known ? narrow(file->nt_path.substr(file->nt_path.find_last_of(u'\\') + 1)) : std::string()) + b;
+}
+
+namespace {
+std::mutex g_exceptions_lock;
+std::deque<std::string> g_exceptions;
+}  // namespace
+
+void log_exception(const std::string& line) {
+    logf("[exception] %s", line.c_str());
+    std::lock_guard g(g_exceptions_lock);
+    g_exceptions.push_back(line);
+    if (g_exceptions.size() > 4) g_exceptions.pop_front();
+}
+
+void log_exceptions() {
+    std::lock_guard g(g_exceptions_lock);
+    if (g_exceptions.empty()) logf("[exception] none was noted before that");
+    for (const std::string& line : g_exceptions) logf("[exception] once more: %s", line.c_str());
+}
+
 std::string callers_of(const ucontext_t& uc) {
     auto& as = AddressSpace::get();
     const u64 mask = as.limit() - 1;  // without the signature of a return address
     std::string all;
-    auto add = [&](u64 at) {
-        const auto file = as.section_at(at &= mask);
-        MemInfo mi{};
-        const bool known = file && as.query(at, mi);
-        char b[24];
-        std::snprintf(b, sizeof b, known ? "+%llx" : "%llx", (unsigned long long)(known ? at - mi.AllocationBase : at));
-        all += ' ';
-        if (known) all += narrow(file->nt_path.substr(file->nt_path.find_last_of(u'\\') + 1));
-        all += b;
-    };
+    auto add = [&](u64 at) { all += place_of(at & mask); };
     add(uc.uc_mcontext.regs[30]);
     u64 fp = uc.uc_mcontext.regs[29];
     for (int i = 0; i < 8 && fp && as.readable(fp, 16) && *gp<u64>(fp + 8); ++i, fp = *gp<u64>(fp)) add(*gp<u64>(fp + 8));

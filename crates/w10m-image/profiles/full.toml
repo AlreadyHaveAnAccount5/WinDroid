@@ -186,7 +186,15 @@ source = 'work/build/driver/camera/pntcamera.dll'
 sha256 = 'c055b47f4f45f17bee93b34f8c7db1af4b7df36bccfb0cf0ba35bd49f29710b4'
 rights_of = 'Windows\System32\mfcore.dll'
 made_by = 'kernel/driver/camera/build.sh'
-reason = "the phone's cameras for Media Foundation. The 32-bit one is not here yet: it has never been run"
+reason = "the phone's cameras for Media Foundation"
+
+[[ours]]
+path = 'Windows\SysArm32\pntcamera.dll'
+source = 'work/build/driver/camera/arm/pntcamera.dll'
+sha256 = 'e8140aa378c13062495570c86a6c01fff533d6df29bfb984bc6272bed72b6ff2'
+rights_of = 'Windows\SysArm32\mfcore.dll'
+made_by = 'kernel/driver/camera/build.sh'
+reason = "the same for 32-bit programs, Windows' own Camera among them: without it they get 80040154"
 
 # Only a kernel that sets bit 29 of the process parameters (kernel/src/boot.cpp) makes ntdll look into this directory.
 [[ours]]

@@ -27,6 +27,7 @@
 #include <optional>
 
 #include "../calls.hpp"
+#include "../debug.hpp"
 #include "../image.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
@@ -349,7 +350,7 @@ bool undefined(Stay& s, jit::Jit& j, Left& how) {
             j.Regs()[15] = s.pc + 4;
             return true;
         case 0xDEFB:  // __fastfail(code in r0)
-            logf("[fastfail] code %u at pc=%x (ARM32) on thread %d", j.Regs()[0], s.pc, gettid());
+            logf("[fastfail] code %u at pc=%x (ARM32)%s on thread %d, called from%s", j.Regs()[0], s.pc, place_of(s.pc).c_str(), gettid(), callers(j.Regs()[11]).c_str());
             s.rec.ExceptionCode = 0xC0000409;
             return false;
         case 0xDEF9: s.rec.ExceptionCode = st::INTEGER_DIVIDE_BY_ZERO; return false;
@@ -424,19 +425,11 @@ u64 enter(Call& c) {
                 std::string regs;
                 char one[16];
                 for (int i = 0; i < 15; ++i) std::snprintf(one, sizeof one, " %x", static_cast<u32>(c.x(i))), regs += one;
-                logf("[exception] %08x at pc=%x (ARM32), %llx %llx, r0-r14%s, cpsr %x", s.rec.ExceptionCode, s.pc,
-                     (unsigned long long)s.rec.ExceptionInformation[0], (unsigned long long)s.rec.ExceptionInformation[1], regs.c_str(),
-                     static_cast<u32>(c.x(16)));
-                // Who called it: Microsoft's 32-bit code keeps {caller's r11, return address} where r11 points.
-                std::string callers;
-                u32 at = static_cast<u32>(c.x(11));
-                for (int i = 0; i < 24 && at && at % 4 == 0 && AddressSpace::get().readable(at, 8); ++i) {
-                    std::snprintf(one, sizeof one, " %x", gp<u32>(at)[1]), callers += one;
-                    const u32 next = *gp<u32>(at);
-                    if (next <= at) break;
-                    at = next;
-                }
-                logf("[exception]   called from%s", callers.c_str());
+                char head[64];
+                std::snprintf(head, sizeof head, "%08x %llx %llx at pc=%x (ARM32)", s.rec.ExceptionCode, (unsigned long long)s.rec.ExceptionInformation[0],
+                              (unsigned long long)s.rec.ExceptionInformation[1], s.pc);
+                log_exception(head + place_of(s.pc) + ", called from" + callers(static_cast<u32>(c.x(11))));
+                logf("[exception]   r0-r14%s, cpsr %x", regs.c_str(), static_cast<u32>(c.x(16)));
             }
             // The registers of 32-bit code in the 64-bit context. wowarmhw.dll knows them by the mode in Cpsr, puts them
             // where it keeps them, and goes on from x30 (BTCpuResetToConsistentState).

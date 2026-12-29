@@ -6,6 +6,7 @@
 #include "../win32k/session.hpp"
 #include "../win32k/win32k.hpp"
 #include "../boot.hpp"
+#include "../debug.hpp"
 #include "../image.hpp"
 #include "../log.hpp"
 #include "../nt.hpp"
@@ -248,6 +249,27 @@ NTSTATUS get_context(Thread& th, u64 out, u32 len, u32* ret) {
         std::memcpy(gp<void>(out + arm::D0), processor ? static_cast<const void*>(now.V) : gp<void>(kept + arm::D0), 256);
     }
     return st::SUCCESS;
+}
+
+std::string callers(u32 r11) {
+    std::string all;
+    for (int i = 0; i < 24 && r11 && r11 % 4 == 0 && AddressSpace::get().readable(r11, 8); ++i) {
+        all += place_of(gp<u32>(r11)[1] & ~1u);
+        const u32 next = *gp<u32>(r11);
+        if (next <= r11) break;
+        r11 = next;
+    }
+    return all;
+}
+
+std::string callers() {
+    auto& as = AddressSpace::get();
+    if (!t_self || !as.readable(t_self->teb + kTlsCpuReserved, 8)) return {};
+    const u64 area = *gp<u64>(t_self->teb + kTlsCpuReserved);
+    if (!area) return {};
+    const u64 kept = area + kCpuContext;
+    if (!as.readable(kept + arm::R0, arm::Pc - arm::R0 + 4)) return {};
+    return place_of(*gp<u32>(kept + arm::Pc) & ~1u) + callers(*gp<u32>(kept + arm::R0 + 4 * 11));
 }
 
 NTSTATUS set_context(Thread& th, u64 in, u32 len) {

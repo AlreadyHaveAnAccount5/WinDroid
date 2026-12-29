@@ -46,6 +46,10 @@ u64 shared_view(std::initializer_list<std::pair<u64, u64>> parts);
 // The 32-bit registers of a thread (ThreadWow64Context): a CONTEXT of ARM, whose flags say what is asked for.
 NTSTATUS get_context(Thread& th, u64 context, u32 len, u32* ret);
 NTSTATUS set_context(Thread& th, u64 context, u32 len);
+// Who called, for the log: " kernelbase.dll+1234 ...", the nearest first. Microsoft's 32-bit code keeps {the caller's r11, return
+// address} where r11 points. Without r11: of the calling thread, which has left 32-bit code for a service.
+std::string callers(u32 r11);
+std::string callers();
 // Where a thread keeps things for 32-bit code.
 namespace teb32 {
 constexpr u32 ExceptionList = 0x0, StackBase = 0x4, StackLimit = 0x8, Self = 0x18, ClientId = 0x20, ThreadLocalStoragePointer = 0x2C,

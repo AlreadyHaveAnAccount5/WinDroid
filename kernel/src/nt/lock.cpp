@@ -43,13 +43,31 @@ bool marked(int fd, u32 mark) {
     return fcntl(fd, F_OFD_GETLK, &l) == 0 && l.l_type != F_UNLCK;
 }
 
-// Host offsets are signed: programs do lock ranges near 2^64, which all end up at the last bytes.
-bool host_range(u64 at, u64 len, struct flock& l) {
+// Host offsets are signed and kMarks reserves the top 256 bytes below 2^63. Map the three zones Windows
+// programs lock in (low file offsets, near 2^63, and near 2^64 such as Office's ByteStorageOnFS locks at
+// 0xffffffffffffeffc..0xfffffffffffffffd) monotonically and 1-to-1 into [0, kMarks - 1] so distinct high
+// offsets do not collapse onto one byte.
+u64 map_lock_offset(u64 p) {
     constexpr u64 kMax = kMarks - 1;
+    if (p < 0x4000000000000000ull) return p;
+    if (p < 0x7000000000000000ull) return 0x4000000000000000ull;
+    if (p < 0x9000000000000000ull) return 0x4000000000000001ull + (p - 0x7000000000000000ull);
+    if (p < 0xF000000000000100ull) return 0x6000000000000001ull;
+    return kMax - (~u64(0) - p);
+}
+
+bool host_range(u64 at, u64 len, struct flock& l) {
     if (len && at + (len - 1) < at) return false;
     l.l_whence = SEEK_SET;
-    l.l_start = static_cast<off_t>(std::min(at, kMax));
-    l.l_len = static_cast<off_t>(std::min(len, kMax - static_cast<u64>(l.l_start) + 1));
+    if (!len) {
+        l.l_start = static_cast<off_t>(map_lock_offset(at));
+        l.l_len = 0;
+        return true;
+    }
+    const u64 lo = map_lock_offset(at);
+    const u64 hi = map_lock_offset(at + (len - 1));
+    l.l_start = static_cast<off_t>(lo);
+    l.l_len = static_cast<off_t>(hi - lo + 1);
     return true;
 }
 
@@ -195,10 +213,12 @@ NTSYS(NtUnlockFile) {
     if (len && host_range(at, len, l)) {
         l.l_type = F_UNLCK;
         set_lock(f->fd, l);
-        // Shared locks of this handle that overlap the range still hold.
+        // Remaining locks of this handle that overlap the unlocked host range still hold.
+        const u64 u_lo = static_cast<u64>(l.l_start), u_hi = u_lo + static_cast<u64>(l.l_len) - 1;
         for (auto& r : f->locks) {
-            if (!r.len || at > r.at + (r.len - 1) || r.at > at + (len - 1)) continue;
-            host_range(r.at, r.len, l);
+            if (!r.len || !host_range(r.at, r.len, l)) continue;
+            const u64 r_lo = static_cast<u64>(l.l_start), r_hi = r_lo + static_cast<u64>(l.l_len) - 1;
+            if (u_lo > r_hi || r_lo > u_hi) continue;
             l.l_type = r.exclusive ? F_WRLCK : F_RDLCK;
             set_lock(f->fd, l);
         }

@@ -672,6 +672,7 @@ class Windows(private val context: Context) {
     /** Boots the phone. The kernel serves its screen on the abstract socket `socket`; see [Link]. */
     fun startKernel(socket: String, width: Int, height: Int): Process {
         patchXboxConfig()
+        addFiles()
         kernelLog.renameTo(File(context.filesDir, "kernel.last.log")) // what a restart was for
         started = System.currentTimeMillis()
         val limited = !limit.lifted()
@@ -718,6 +719,24 @@ class Windows(private val context: Context) {
                 if (!text.contains(marker)) return@runCatching
                 val updated = text.lineSequence().filterNot { it.startsWith(marker) }.joinToString("\r\n")
                 rsrc.writeText(updated, Charsets.UTF_8)
+            }
+        }
+    }
+
+    /**
+     * Images up to 0.7.5 lack files that Windows' own Camera needs. An APK can have them, so that nobody has to install
+     * Windows again for 140 KB. What is on the drive already stays, and an update to an image that has them takes them for its own.
+     */
+    private fun addFiles() {
+        for ((path, beside) in ADDED) {
+            val to = File(drive, path)
+            if (to.exists() || !File(drive, beside).isFile) continue
+            val part = File(files, "add.part")
+            try {
+                context.assets.open("add/$path").use { from -> part.outputStream().use { from.copyTo(it); it.fd.sync() } }
+                if (!part.renameTo(to)) part.delete()
+            } catch (_: IOException) { // an APK without it
+                part.delete()
             }
         }
     }
@@ -772,6 +791,17 @@ class Windows(private val context: Context) {
     companion object {
         /** The asset, and the copy. */
         private const val PACK = "windows.w10p"
+
+        /**
+         * What an APK can add to a Windows from an older image, and the file that Windows must have for it to be of use: our camera
+         * component for 32-bit programs, and what Media Foundation loads before it shows a video. Without that the program ends.
+         */
+        private val ADDED = listOf(
+            "Windows/SysArm32/pntcamera.dll" to "Windows/System32/pntcamera.dll",
+            "Windows/SysArm32/VideoSinkOTA.dll" to "Windows/SysArm32/mfpalwp.dll",
+            "Windows/System32/VideoSinkOTA.dll" to "Windows/System32/mfpalwp.dll",
+        )
+
         private const val SKIPPED_IMAGE_TAG = "skipped_image_tag"
         private const val SKIPPED_IMAGE_SHA256 = "skipped_image_sha256"
         private const val REMOTE_IMAGE_SHA256 = "remote_image_sha256"

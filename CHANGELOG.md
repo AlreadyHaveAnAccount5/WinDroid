@@ -2,6 +2,29 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.6
+
+- **Office Mobile (Word, Excel, PowerPoint, OneNote)** no longer crashes on startup with `0xC0000602` due to expired embedded
+  2020-01-01 offline licensing tokens and certificates, and Word, Excel, and PowerPoint can now create and edit documents locally
+  without signing in.
+- **Word & Excel no longer hang indefinitely on "Creating..."**: fixed `NtLockFile` / `NtUnlockFile` so distinct byte-range locks
+  near `2^64` (used by Office's `CsiImm.dll` / `ByteStorageOnFS`) map 1-to-1 instead of colliding on the top clamped host offset.
+- **Windows' own Camera** no longer says "Can't start your camera", `0xA00F4246(0x80040154)`. It is a 32-bit program, and our
+  camera component existed only for 64-bit ones. The image has both now, and an APK built beside an image brings the new one to a
+  Windows that is installed already.
+- **Windows' own Camera no longer ends by itself** (`0x505`) a second or two after it has opened the camera. `VideoSinkOTA.dll`,
+  which Windows loads before it shows a video, was left out of the image by mistake. New images have it; for a Windows that is
+  installed already, see `w10m.add` in `docs/research/09-camera.md`, section 12. In virtual machines it takes photos with both
+  cameras; the result on a phone is not known yet.
+- Windows' sensor service starts when a program asks for it. Without it Camera worked with a value that nobody had set.
+- When a program dies, the log names the error, the library and the callers once more at its end.
+- A 32-bit program no longer loses its number and date formats shortly after its start, which could end it (Camera at the shutter).
+
+## 0.7.5
+
+- Auto-download `windows.w10p` directly from GitHub Releases with China mirror acceleration and SHA-256 verification.
+- Keep full bundles for preinstalled Store stub apps and upgrade them automatically in `W10MApps`.
+
 ## 0.7.4
 
 - All 28 preinstalled Microsoft Store apps now open and render cleanly (Alarms & Clock, Calculator, Camera, Excel, Feedback Hub,
