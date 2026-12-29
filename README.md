@@ -24,8 +24,8 @@ Start, Settings and apps. Microsoft's programs run unchanged and directly on the
 part below them: a user-mode NT kernel, derived from [PocketNT](https://github.com/everettjf/PocketNT), answers their system
 calls from inside the app's sandbox.
 
-> **Work in progress, for study.** Expect rough edges. This repository and the APKs built from it contain **no Microsoft
-> software**: you need the files of Windows 10 Mobile yourself, see [The Windows image](docs/windows-image.md).
+> **Work in progress, for study.** Expect rough edges. On first launch, WinDroid downloads the Windows 10 Mobile image
+> (`windows.w10p`) automatically. You can also build and import your own: see [The Windows image](docs/windows-image.md).
 >
 > **Thanks to [PocketNT](https://github.com/everettjf/PocketNT) by Everett.** WinDroid's kernel is a modified version of it.
 > Without PocketNT there would be no WinDroid.
@@ -55,17 +55,18 @@ calls from inside the app's sandbox.
 | Area | State |
 | --- | --- |
 | **System** | Services, accounts, `lsass`, COM and RPC, the setup wizard, Microsoft's own shell with Start, the app list, the task switcher and the touch keyboard, in English and Simplified Chinese |
-| **Built-in ARM64 apps** | Settings, File Explorer, Storage, Cortana's search page, Get Help |
-| **Apps of this project** | Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+: small native ARM64 apps in [`apps/`](apps), because Microsoft's own versions come from the Store |
+| **Built-in & Store apps** | Most preinstalled Windows and Microsoft Store apps open and run natively: Settings, File Explorer, Storage, Cortana, Alarms & Clock, Calculator, Photos, Word, Excel, PowerPoint, OneNote, Outlook Mail & Calendar, Groove Music, Movies & TV, Maps, Messaging, People, Phone (virtual no-SIM line), Voice Recorder, Wallet, Xbox, View 3D Preview, Tips, Skype, Weather, News, Money, Store and more. Preinstalled stub apps are automatically upgraded to their full offline bundles on first setup |
+| **Apps of this project** | Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+: lightweight native ARM64 companion apps in [`apps/`](apps) |
 | **Your own apps** | Packages (`.appx`) for ARM64 and ARM32, installed in File Explorer after turning on Windows' developer mode |
 | **ARM32 programs** | Run with instruction translation ([dynarmic](kernel/third_party/dynarmic)), the only case where code is translated |
 | **Graphics** | Microsoft's compositor and Direct3D on its software renderer (WARP); Start can be drawn by the phone's GPU through Vulkan, off by default |
 | **Phone** | Touch, keys, network, sound, camera, battery, time zone; the folders of Windows appear in Android's Files app |
-| **Life cycle** | Runs on in the background, shuts down cleanly from its notification, updates keep files and settings |
+| **Image & updates** | The image is downloaded automatically, or imported from a local `.w10p` file; updates keep files and settings |
+| **Life cycle** | Runs on in the background, shuts down cleanly from its notification |
 
-**What does not work:** apps from Microsoft's Store, and the preinstalled apps that belong to it (Alarms & Clock, Calculator,
-Excel, Photos, Word and others). Windows asks for their licence, only the Store hands it out, and WinDroid does not get around
-that. Telephony, SMS and Bluetooth are not goals. [KNOWN-ISSUES.md](KNOWN-ISSUES.md) has the whole list.
+**What does not work:** retired Microsoft online services for Windows 10 Mobile (Microsoft account sign-in, downloading new apps from
+Microsoft Store, OneDrive sync and other features that depend on shut-down servers). Telephony, SMS, Bluetooth and NFC are not
+goals. [KNOWN-ISSUES.md](KNOWN-ISSUES.md) has the whole list.
 
 ## How it works
 
@@ -99,19 +100,20 @@ Windows 10 Mobile and Android phones share the arm64 architecture, so only the k
 | --- | --- |
 | **Phone** | arm64, Android 12 or later |
 | **Memory pages** | 4 KB. Phones with pages of 16 KB cannot run Windows; the app says so when it starts |
-| **Free storage** | about 4 GB: Windows takes 2 GB, and its pack 0.5 GB more while it is being unpacked |
+| **Free storage** | about 4–5 GB: Windows takes ~2.6 GB unpacked, plus ~0.65 GB for `windows.w10p` while downloading and unpacking |
 | **A setting of Android** | *Disable child process restrictions* in the developer options. The app leads there, and can do without it, with fewer apps open |
-| **Windows** | a pack of the files of Windows 10 Mobile 10.0.15254 for ARM64 ([how it is made](docs/windows-image.md)) |
+| **Windows image** | Windows 10 Mobile 10.0.15254 ARM64 (`windows.w10p`): downloaded automatically by the app, or built and imported by yourself ([how it is made](docs/windows-image.md)) |
 
 ## Getting started
 
-1. Build the app ([docs/building.md](docs/building.md)), or take the APK from a run of the
-   [APK workflow](../../actions/workflows/apk.yml) or from the [releases](../../releases). It has no Windows in it.
-2. Make a pack of the Windows files on a computer ([docs/windows-image.md](docs/windows-image.md)) and copy it to the phone.
-   Whoever builds the app can also put the pack into the APK.
-3. Open WinDroid, follow the guide for Android's child process limit, and choose the pack.
-4. Windows starts and sets itself up, in one to three minutes. Its first pages ask for language, region and Microsoft's licence
-   terms; those are for you to read and answer.
+1. Download and install the APK from [Releases](../../releases) (or build it yourself: [docs/building.md](docs/building.md), or
+   grab a CI build from the [APK workflow](../../actions/workflows/apk.yml)).
+2. Open WinDroid and follow the guide for Android's child process limit (recommended so more apps can stay open at once).
+3. Tap **Download**, and WinDroid downloads the image automatically, or choose a local `windows.w10p` that you built yourself
+   ([docs/windows-image.md](docs/windows-image.md)).
+4. Windows starts and sets itself up in one to three minutes. Its first pages ask for language, region and Microsoft's licence
+   terms; once initial setup finishes, `W10MApps` automatically installs the project's companion apps and upgrades preinstalled
+   Store stub apps to their full bundles.
 
 Swipe and tap as on any phone. Back, Start and Search are at the bottom of the screen; a long press on Back shows the open apps.
 *Turn off* in Android's notification shuts Windows down.
@@ -131,7 +133,7 @@ See [SECURITY.md](SECURITY.md).
 | [`crates/`](crates) | `w10m-image` puts a drive together, `w10m-pack` packs and unpacks it, and the native parts of screen, sound and camera | Rust |
 | [`apps/`](apps) | the programs of this project that run inside Windows | C++ |
 | [`provision/`](provision) | tools that record a first start | C, shell |
-| [`scripts/`](scripts) | signing, checks | shell |
+| [`scripts/`](scripts) | image build and release publishing, signing, checks | shell |
 
 ## Documentation
 
@@ -151,9 +153,8 @@ See [SECURITY.md](SECURITY.md).
 
 ## Legal
 
-WinDroid contains no code and no files of Microsoft. It changes none of Microsoft's files, forges no licences and gets around no
-copy protection. Windows is Microsoft's software under Microsoft's licence: having the right to use the files, and complying with
-that licence, is up to you.
+This repository and the APK contain no code and no files of Microsoft. Windows is Microsoft's software under Microsoft's licence:
+having the right to use the files, and complying with that licence, is up to you.
 
 WinDroid is an independent project, not affiliated with or endorsed by Microsoft or Google. Windows is a trademark of Microsoft
 Corporation, Android of Google LLC.

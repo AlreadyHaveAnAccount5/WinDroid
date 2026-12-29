@@ -23,8 +23,8 @@ WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.1
 微软的程序原样运行，直接跑在手机的处理器上。被替换的只有它们下面的那一层：一个用户态的 NT 内核，
 由 [PocketNT](https://github.com/everettjf/PocketNT) 派生而来，在应用的沙盒里回答它们的系统调用。
 
-> **开发中，供学习研究。** 还有不少毛病。本仓库和由它构建的 APK **不含任何微软的软件**：Windows 10 Mobile 的文件要由你自己准备，
-> 见 [Windows 镜像](docs/windows-image.md)（英文）。
+> **开发中，供学习研究。** 还有不少毛病。首次启动时，WinDroid 会自动下载 Windows 10 Mobile 系统镜像（`windows.w10p`），
+> 也可以自行制作后从本地导入，见 [Windows 镜像](docs/windows-image.md)（英文）。
 >
 > **感谢 Everett 的 [PocketNT](https://github.com/everettjf/PocketNT)。** WinDroid 的内核是它的修改版，没有 PocketNT 就没有 WinDroid。
 
@@ -53,16 +53,17 @@ WinDroid 在安卓手机上启动 ARM64 版的 Windows 10 Mobile（版本 10.0.1
 | 方面 | 现状 |
 | --- | --- |
 | **系统** | 系统服务、账户、`lsass`、COM 与 RPC、首次设置向导；微软自己的外壳：开始屏幕、应用列表、任务切换器、触摸键盘；英文和简体中文 |
-| **内置 ARM64 应用** | 设置、文件资源管理器、存储、Cortana 的搜索页、获取帮助 |
-| **本项目的应用** | 计算器+、照片+、记事本+、时钟+、相机+、浏览器+：[`apps/`](apps) 里的小型 ARM64 应用，因为微软自己的版本来自应用商店 |
+| **内置与预装商店应用** | 大多数系统内置应用和预装的微软商店应用均已支持直接打开运行：设置、文件资源管理器、存储、Cortana、闹钟和时钟、计算器、照片、Word、Excel、PowerPoint、OneNote、Outlook 邮件和日历、Groove 音乐、电影和电视、地图、消息、人脉、电话（虚拟无 SIM 线路）、语音录音机、电子钱包、Xbox、View 3D Preview、提示、Skype、天气、资讯、财经、应用商店等；预装占位版（stub）应用会在首次开机配置时自动升级为完整离线包 |
+| **本项目的应用** | 计算器+、照片+、记事本+、时钟+、相机+、浏览器+：[`apps/`](apps) 里的轻量原生 ARM64 配套应用 |
 | **你自己的应用** | ARM64 和 ARM32 的安装包（`.appx`）：在 Windows 里打开开发者模式后，从文件资源管理器安装 |
 | **ARM32 程序** | 通过指令翻译运行（[dynarmic](kernel/third_party/dynarmic)），只有这一种情况会翻译指令 |
 | **图形** | 微软的合成器和 Direct3D，用它自带的软件渲染（WARP）；开始屏幕可以改由手机显卡经 Vulkan 绘制，默认关闭 |
 | **手机功能** | 触摸、按键、网络、声音、相机、电量、时区；Windows 的文件夹会出现在安卓的“文件”应用里 |
-| **运行** | 切到后台继续运行，从通知里正常关机，更新后文件和设置都在 |
+| **镜像与更新** | 自动下载系统镜像，也可以导入本地 `.w10p` 文件；更新镜像后文件和设置保留 |
+| **运行** | 切到后台继续运行，从通知里正常关机 |
 
-**不能用的：** 微软应用商店里的应用，以及预装的商店应用（闹钟和时钟、计算器、Excel、照片、Word 等）。Windows 启动它们时要核对许可证，
-而许可证只有商店发放，WinDroid 不绕过这项检查。电话、短信和蓝牙不在目标之内。完整列表见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)（英文）。
+**不能用的：** 微软已停止服务的 Windows 10 Mobile 在线功能（如登录微软账号、从应用商店在线下载新应用、OneDrive 云同步等依赖已下线服务器的功能）。
+电话、短信、蓝牙和 NFC 不在目标之内。完整列表见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)（英文）。
 
 ## 原理
 
@@ -81,16 +82,16 @@ Windows 10 Mobile 和安卓手机同为 arm64 架构，所以只需要替换内�
 | --- | --- |
 | **手机** | arm64，Android 12 或更高 |
 | **内存页** | 4 KB。16 KB 内存页的手机不能运行 Windows，应用启动时会说明 |
-| **剩余空间** | 约 4 GB：Windows 占 2 GB，解包期间安装包另占 0.5 GB |
+| **剩余空间** | 约 4–5 GB：Windows 解包后占约 2.6 GB，下载和解包期间 `windows.w10p` 镜像包另占约 0.65 GB |
 | **安卓的一项设置** | 开发者选项里的“停止限制子进程”。应用会带你过去；不打开也能用，只是同时能开的应用少一些 |
-| **Windows** | 用 Windows 10 Mobile 10.0.15254 ARM64 的文件做成的包（[制作方法](docs/windows-image.md)） |
+| **Windows 镜像** | Windows 10 Mobile 10.0.15254 ARM64 镜像（`windows.w10p`）：应用会自动下载，也可以自行制作后从本地导入（[制作方法](docs/windows-image.md)） |
 
 ## 开始使用
 
-1. 构建应用（[docs/building.md](docs/building.md)），或者从 [APK 工作流](../../actions/workflows/apk.yml)的运行结果、[发布页](../../releases)下载 APK。里面没有 Windows。
-2. 在电脑上把 Windows 文件做成包（[docs/windows-image.md](docs/windows-image.md)），复制到手机。自己构建应用时，也可以把包直接放进 APK。
-3. 打开 WinDroid，按引导解除安卓的子进程限制，然后选择这个包。
-4. Windows 启动并完成自身的设置，需要一到三分钟。最初几页会询问语言、地区和微软的许可条款，请你自己阅读并决定。
+1. 从 [发布页](../../releases)下载安装 APK（也可从 [APK 工作流](../../actions/workflows/apk.yml)获取构建产物，或按 [docs/building.md](docs/building.md) 自行构建）。
+2. 打开 WinDroid，按引导解除安卓的子进程限制（推荐开启，可同时运行更多应用）。
+3. 点击应用内的**下载**按钮，WinDroid 会自动下载系统镜像；也可以选择自行制作并复制到手机的本地 `windows.w10p` 文件（[docs/windows-image.md](docs/windows-image.md)）。
+4. 等待一到三分钟让 Windows 启动并完成首次初始化（语言、地区和微软许可条款）；首次配置完成后，`W10MApps` 会自动安装本项目配套应用，并将预装商店占位应用升级为完整版。
 
 操作和普通手机一样。屏幕底部是返回、开始、搜索三个键，长按返回键显示打开的应用。安卓通知里的“关机”会正常关闭 Windows。
 
@@ -108,7 +109,7 @@ Windows 10 Mobile 已经多年没有安全更新。它的程序只有这个安�
 | [`crates/`](crates) | `w10m-image` 组装系统盘，`w10m-pack` 打包和解包，以及屏幕、声音、相机的本机部分 | Rust |
 | [`apps/`](apps) | 本项目运行在 Windows 里的程序 | C++ |
 | [`provision/`](provision) | 记录首次启动的工具 | C、shell |
-| [`scripts/`](scripts) | 签名、检查 | shell |
+| [`scripts/`](scripts) | 镜像构建与发布、签名、检查 | shell |
 
 ## 致谢
 
@@ -118,8 +119,8 @@ Windows 10 Mobile 已经多年没有安全更新。它的程序只有这个安�
 
 ## 法律说明
 
-WinDroid 不含微软的代码和文件，不修改微软的文件，不伪造许可证，不绕过版权保护。Windows 是微软的软件，适用微软的许可条款：
-你是否有权使用这些文件、是否遵守这些条款，由你自己负责。
+本仓库和 APK 不含微软的代码和文件。Windows 是微软的软件，适用微软的许可条款：你是否有权使用这些文件、是否遵守这些条款，
+由你自己负责。
 
 WinDroid 是独立项目，与微软、谷歌没有关系，也没有得到它们的认可。Windows 是微软公司的商标，Android 是 Google LLC 的商标。
 
