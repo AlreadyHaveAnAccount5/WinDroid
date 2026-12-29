@@ -1,18 +1,6 @@
-description = "What Start and the small built-in apps need"
+description = "What Start and the built-in apps need, without servicing, telemetry or extra locales"
 extends = "full.toml"
 servicing = false
-
-[[drop]]
-packages = [
-    "Microsoft.Office.*FullAppOnData.guest",
-    "Microsoft.PartnerApps.MSN*",
-    "Microsoft.Phone.XboxApp.FullAppOnData.guest",
-    "Microsoft.Phone.Music.FullAppOnData.guest",
-    "Microsoft.Phone.Video.FullAppOnData.guest",
-    "Microsoft.Phone.Microsoft3DViewer.FullAppOnData.guest",
-    "Microsoft.Wallet.FullAppOnData.guest",
-]
-reason = "large store apps; Calculator, Maps, Sound Recorder and Getstarted stay"
 
 [[drop]]
 packages = ["Microsoft.Shell.Docking*", "Microsoft.MS_DOCKING.*"]

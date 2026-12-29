@@ -1,15 +1,17 @@
 // setup.exe is the service W10MApps, which runs for moments only. Windows starts it by three triggers, all of them WNF states:
 //   0d83063ea3bd9075  an app was uninstalled          11900b29a3bc5875  AppPreInstaller.exe has installed Windows' own apps
 //   418a063ea3bc3875  Start is ready
-// It has four jobs, and the first two need neither the third nor any app of ours:
+// It has five jobs, and the first two need neither the fourth nor any app of ours:
 // 1. After an uninstallation it has Windows' tile service write down that the app is gone (tiles() below).
 // 2. Until it has seen Windows' own apps complete once, it registers those that are missing, and then writes "AppsComplete" into
 //    its own key, which the kernel waits for (inbox() below).
-// 3. It registers the apps that lie beside it (C:\Programs\W10M\<package>\AppxManifest.xml) for the phone's user, new ones and
+// 3. Once Windows' own apps are complete, it upgrades any preinstalled 1.0.* Store stub app ("To use this app, download the
+//    latest version") whose offline full bundle lies in C:\Data\SharedData\Provisioning\tempXaps\ (upgrade_stubs() below).
+// 4. It registers the apps that lie beside it (C:\Programs\W10M\<package>\AppxManifest.xml) for the phone's user, new ones and
 //    newer ones, as packages in development (PackageManager.RegisterPackageAsync), and takes away those that a newer image has
 //    no more. While Windows installs its own apps the service ends at once: the number of processes is short then.
 //    Only when 2. is done, and there are such apps, does it switch on what they need, developer mode, once (developer_mode() below).
-// 4. It sees to it that Windows lists the phone's cameras for apps (cameras() below).
+// 5. It sees to it that Windows lists the phone's cameras for apps (cameras() below).
 // Windows registers no apps for the system account. So the service only compares the folders with the list of what was done
 // (HKEY_CURRENT_USER\Software\W10M\Apps of the phone's user: name = version). If there is something to do, it starts
 // "setup.exe update" with that user's token. (A service of the account .\DefApps would need a password, which only Windows'
@@ -105,6 +107,14 @@ static HRESULT do_register(IPackageManager* manager, const Text& folder, Deploym
     Letters uri; uri << u"file:///"; for (u32 i = 0; i < folder.size(); ++i) uri.add(folder[i] == '\\' ? u'/' : folder[i]);
     uri << u"/AppxManifest.xml"; auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, text_of(uri).h);
     auto operation = ask(manager, &IPackageManager::RegisterPackageAsync, address.p, nullptr, options); if (!operation) return E_FAIL;
+    HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
+    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
+    return hr;
+}
+static HRESULT do_add_package(IPackageManager* manager, const Text& file) {
+    Letters uri; uri << u"file:///"; for (u32 i = 0; i < file.size(); ++i) uri.add(file[i] == '\\' ? u'/' : file[i]);
+    auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, text_of(uri).h);
+    auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, (DeploymentOptions)0); if (!operation) return E_FAIL;
     HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
     if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
     return hr;
@@ -321,6 +331,112 @@ static bool developer_mode() {
     if (!on) log(u"developer mode is off: our apps are left as they are");
     return on;
 }
+// ---- Store stub apps ----
+// Preinstalled Store apps that ship an offline full bundle in C:\Data\SharedData\Provisioning\tempXaps\ can still end up
+// registered as their 1.0.* HTML stub ("To use this app, download the latest version"):
+// - MSN Money, News and Weather bundles are test-signed (MSIT Test CodeSign CA 3), so AppPreInstaller gets 0x80073CFF while
+//   AllowAllTrustedApps is off and falls back to their stubs.
+// - Drives upgraded from an earlier core image without those bundles in tempXaps keep their 1.0.* Office/Media/Xbox/3D/Wallet stubs.
+// Once Windows' own apps are complete we switch on AllowAllTrustedApps once (just as developer_mode() does for our apps) and
+// replace any installed 1.0.* stub whose full bundle is on disk. Apps the user uninstalled (no package found) are left alone.
+static const char16_t kMicrosoft[] = u"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+static const char16_t kTempXaps[] = u"C:\\Data\\SharedData\\Provisioning\\tempXaps\\";
+static const struct { const char16_t *name, *bundle; } kStubBundles[] = {
+    {u"Microsoft.BingFinance", u"MSNMoney.full.appxbundle"},
+    {u"Microsoft.BingNews", u"MSNNews.full.appxbundle"},
+    {u"Microsoft.BingWeather", u"MSNWeather.full.appxbundle"},
+    {u"Microsoft.Office.Word", u"Microsoft.Office.Word.appxbundle"},
+    {u"Microsoft.Office.Excel", u"Microsoft.Office.Excel.appxbundle"},
+    {u"Microsoft.Office.PowerPoint", u"Microsoft.Office.PowerPoint.appxbundle"},
+    {u"Microsoft.Office.OneNote", u"Microsoft.Office.OneNote.appxbundle"},
+    {u"microsoft.windowscommunicationsapps", u"Microsoft.Office.Outlook.appxbundle"},
+    {u"Microsoft.ZuneMusic", u"Microsoft.Music.appxbundle"},
+    {u"Microsoft.ZuneVideo", u"Microsoft.Video.appxbundle"},
+    {u"Microsoft.XboxApp", u"Microsoft.XboxApp.appxbundle"},
+    {u"Microsoft.Microsoft3DViewer", u"Microsoft.Microsoft3DViewer.appxbundle"},
+    {u"Microsoft.MicrosoftWallet", u"Microsoft.Wallet.appxbundle"},
+    {u"Microsoft.Getstarted", u"Microsoft.Getstarted.appxbundle"},
+    {u"Microsoft.WindowsMaps", u"Microsoft.WindowsMaps.appxbundle"},
+    {u"Microsoft.WindowsCalculator", u"Microsoft.WindowsCalculator.appxbundle"},
+    {u"Microsoft.WindowsSoundRecorder", u"Microsoft.SoundRecorder.appxbundle"},
+};
+enum : u32 { kStubCount = sizeof kStubBundles / sizeof kStubBundles[0], kStubMask = (1u << kStubCount) - 1, kStubUpgraded = 1u << kStubCount, kStubPending = 1u << (kStubCount + 1) };
+static bool exists(const Text& path) { FindData f; HANDLE h = FindFirstFileW(path.data(), &f); if (h != (HANDLE)-1) FindClose(h); return h != (HANDLE)-1; }
+static u32 available_stubs() {
+    u32 mask = 0;
+    for (u32 i = 0; i < kStubCount; ++i) if (exists(Text(kTempXaps) + kStubBundles[i].bundle)) mask |= 1u << i;
+    return mask;
+}
+static const char16_t kTrustedNote[] = u"TrustedApps";
+static bool trusted_apps() {
+    static const char16_t kUnlock[] = u"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock", kSwitch[] = u"AllowAllTrustedApps";
+    i32 e; u32 on = machine(kUnlock, kSwitch, &e), one = 1;
+    if (!number(kTrustedNote)) {
+        if (e == 2 /*there is no such value*/) {
+            for (int i = 0; !machine(u"SOFTWARE\\Microsoft\\Shell\\OOBE", u"AppInstallerCompleted"); ++i) { if (i == 40) { log(u"OOBE HAS NOT NOTED THE END OF WINDOWS' INSTALLER in 10 s: sideloading comes all the same"); break; } Sleep(250); }
+            e = RegSetKeyValueW(kMachine, kUnlock, kSwitch, 4, &one, 4); on = !e;
+            log(e ? Text(u"sideloading cannot be switched on, error ") + Text::of((i64)e) : Text(u"sideloading is switched on, once, for bundled apps"));
+        } else if (!e) log(on ? u"sideloading is on already" : u"sideloading was switched off before");
+        if (!e) number(kTrustedNote, 1);
+    }
+    if (!on) log(u"sideloading is off: stub apps are left as they are");
+    return on;
+}
+static u32 stubs() {  // as the phone's user: bitmask of entries handled, plus kStubUpgraded / kStubPending
+    auto manager = create<IPackageManager>(u"Windows.Management.Deployment.PackageManager"); if (!manager) return kStubPending;
+    u32 done_mask = number(u"StubsMask"), result = 0;
+    for (u32 i = 0; i < kStubCount; ++i) {
+        if (done_mask & (1u << i)) continue;
+        Text file = Text(kTempXaps) + kStubBundles[i].bundle; if (!exists(file)) continue;
+        auto all = ask(manager, &IPackageManager::FindPackagesByUserSecurityIdNamePublisher, Text().h, Text(kStubBundles[i].name).h, Text(kMicrosoft).h);
+        auto it = all ? ask(all, &IIterable<IPackage*>::First) : nullptr;
+        bool has = false;
+        if (!it || it->get_HasCurrent(&has) < 0) { result |= kStubPending; continue; }
+        bool already_full = false; Text stub_full;
+        for (; has; it->MoveNext(&has)) {
+            auto pkg = ask(it, &IIterator<IPackage*>::get_Current);
+            auto id = pkg ? ask(pkg, &IPackage::get_Id) : Ref<IPackageId>(); if (!id) continue;
+            PackageVersion v = ask(id, &IPackageId::get_Version);
+            if (v.Major == 1 && v.Minor == 0) stub_full = ask(id, &IPackageId::get_FullName);
+            else if (v.Major > 0) already_full = true;
+        }
+        if (already_full || !stub_full.size()) { result |= 1u << i; continue; }
+        tell(Text(u"upgrading stub ") + stub_full + u" from " + kStubBundles[i].bundle);
+        HRESULT hr = E_FAIL;
+        for (int attempt = 0; attempt < 2 && hr < 0 && hr != kNoAnswer; ++attempt) {
+            hr = do_add_package(manager, file);
+            if (hr == (HRESULT)0x80073D06 || hr == (HRESULT)0x80073CFF) {
+                // Stub has a higher bundle version (Wallet 1.4 > 1.1) or a different signature origin (Store stub vs test-signed MSN full).
+                HRESULT hr_rm = wait(ask(manager, &IPackageManager::RemovePackageAsync, stub_full.h));
+                if (hr_rm < 0) tell(Text(u"removing stub ") + stub_full + u" gave " + hex((u32)hr_rm));
+                hr = do_add_package(manager, file);
+            }
+            tell(Text(u"stub ") + kStubBundles[i].name + (hr < 0 ? u" upgrade failed: " + hex((u32)hr) : Text(u" upgraded from ") + kStubBundles[i].bundle));
+        }
+        if (hr >= 0) result |= (1u << i) | kStubUpgraded;
+        else { result |= kStubPending; if (hr == kNoAnswer) break; }
+    }
+    return result;
+}
+static void upgrade_stubs(HANDLE token, void* environment) {
+    u32 have = available_stubs(), done_mask = number(u"StubsMask");
+    if (!(have & ~done_mask)) return;
+    // Test-signed Microsoft bundles (MSN Money/News/Weather) need both developer mode and sideloading.
+    if (!developer_mode() || !trusted_apps()) return;
+    HANDLE child = as_user(token, environment, u"stubs"); if (!child) return;
+    u32 result = kStubPending; if (WaitForSingleObject(child, 300000) || !GetExitCodeProcess(child, &result)) result = kStubPending;
+    CloseHandle(child); if (result > (kStubMask | kStubUpgraded | kStubPending)) result = kStubPending;  // it has crashed
+    if (result & kStubUpgraded) close_tiles();
+    done_mask |= result & kStubMask; number(u"StubsMask", done_mask);
+    if ((result & kStubPending) || (have & ~done_mask)) {
+        void* k = tiles_key(); u32 seen = 0, size = 4, one = 1; if (k) { RegGetValueW(k, nullptr, u"StubsChecked", 0x10, nullptr, &seen, &size); RegSetValueExW(k, u"StubsChecked", 0, 4, &one, 4); RegCloseKey(k); }
+        u32 tries = number(u"StubsTries") + !seen; number(u"StubsTries", tries);
+        log(Text(u"SOME STUB APPS WERE NOT UPGRADED, start ") + Text::of(tries));
+        if (tries >= 3) { number(u"StubsTries", 0); number(u"StubsMask", done_mask | have); }
+        return;
+    }
+    number(u"StubsTries", 0);
+}
 // ---- cameras ----
 // Apps find a camera's pictures (MediaCapture.FrameSources) in a list that only Windows' service FrameServer writes, when it starts.
 // It is started by the first program that reaches a camera through it; ours are reached directly (kernel, camera_registry()), so on a
@@ -359,6 +475,7 @@ static void service_main(u32, char16_t**) {
     for (int i = 0; i < 120 && UMgrGetSessionActiveShellUserToken(0, &token) < 0; ++i) Sleep(5000);  // until the user is there
     void *user = nullptr, *environment = nullptr; if (token) CreateEnvironmentBlock(&environment, token, 0);
     if (token && !number(u"AppsComplete") && !windows_is_busy()) check_windows_apps(token, environment);
+    if (token && number(u"AppsComplete") && !windows_is_busy()) upgrade_stubs(token, environment);
     bool work = false;
     if (token && ImpersonateLoggedOnUser(token)) { bool open = !RegOpenCurrentUser(0x20019 /*KEY_READ*/, &user); RevertToSelf(); if (open) { done(user, list); work = image.n || list.n; RegCloseKey(user); } }
     // An updated drive may have all our apps already but no switch any more, because it came with its former image.
@@ -374,9 +491,10 @@ extern "C" void start() {
     while (*p == ' ') ++p;
     if (!*p) { struct { const char16_t* name; void (*run)(u32, char16_t**); } table[2] = {{u"W10MApps", service_main}, {nullptr, nullptr}}; ExitProcess(!StartServiceCtrlDispatcherW(table)); }
     need(RoInitialize(1));
-    if (Text(p) == u"update" || Text(p) == u"windows") {
+    if (Text(p) == u"update" || Text(p) == u"windows" || Text(p) == u"stubs") {
         also_say = [](const Text& t) { static char16_t path[300]; if (!*path) ExpandEnvironmentStringsW(u"%LOCALAPPDATA%\\W10MApps.txt", path, 300); append_line(path, t); };
         if (Text(p) == u"windows") ExitProcess(inbox());
+        if (Text(p) == u"stubs") ExitProcess(stubs());
         update(); ExitProcess(0);
     }
     console = true;
